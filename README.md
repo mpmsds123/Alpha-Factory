@@ -186,6 +186,13 @@ prompt version, model, cost), `priors`, plus a catalog cache and in-flight batch
 make check   # black, ruff, mypy, pytest (coverage >= 85%)
 ```
 
+The same code runs in a container; CI builds the image and runs the tests inside it on every push.
+
+```bash
+docker build -t alpha-factory .
+docker run --rm --env-file .env -v ~/.alpha_factory:/root/.alpha_factory alpha-factory alpha-factory --help
+```
+
 Tests use a made-up expression language and an in-memory platform; a guard test scans
 every tracked file for platform vocabulary.
 
