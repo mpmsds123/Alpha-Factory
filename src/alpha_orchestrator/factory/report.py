@@ -112,10 +112,11 @@ def guard(ledger: Ledger, config: FactoryConfig, now: datetime | None = None) ->
             )
             or 0
         )
-    if spent >= c.guard_min_spend_usd and spent > c.usd_per_pass_max * passes:
+    allowed = c.guard_search_usd + c.usd_per_pass_max * passes
+    if spent >= c.guard_min_spend_usd and spent > allowed:
         return (
             f"${spent:.2f} spent for {passes} stored alpha(s) in {c.guard_window_days} days: "
-            f"above ${c.usd_per_pass_max:.2f} per alpha"
+            f"above ${c.guard_search_usd:.2f} + ${c.usd_per_pass_max:.2f} per alpha"
         )
     return ""
 

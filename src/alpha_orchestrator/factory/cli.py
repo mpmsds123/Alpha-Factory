@@ -99,6 +99,7 @@ def _vocab(config: FactoryConfig) -> Vocabulary:
 def run(
     minutes: Annotated[float, typer.Option(help="longest run, in minutes")] = 720,
     config: ConfigOpt = DEFAULT_CONFIG,
+    scheduled: Annotated[bool, typer.Option(hidden=True)] = False,
 ) -> None:
     """Run the factory: hypotheses -> expressions -> simulations -> gates -> review."""
     cfg, ledger = _ctx(config)
@@ -132,7 +133,8 @@ def run(
         raise typer.Exit(4) from None
     except NeedBiometric:
         progress("stopped: face check needed")
-        notify("Face check needed: run alpha-factory login --then-run (resumes where it stopped)")
+        if not scheduled:  # the daily job opens the page and says so itself
+            notify("Face check needed: the run stopped; progress is saved")
         raise typer.Exit(2) from None
     except (AuthenticationFailed, SessionExpired, RateLimited) as exc:
         progress(f"stopped: {type(exc).__name__}")
@@ -206,7 +208,7 @@ def daily(
                 typer.echo("Every daily slot is filled.")
                 break
         try:
-            run(minutes=left, config=config)
+            run(minutes=left, config=config, scheduled=True)
             break  # finished normally: budget, deadline or nothing left
         except typer.Exit as stop:
             if stop.exit_code == 2:  # face check: only the owner can do it, so wait for it

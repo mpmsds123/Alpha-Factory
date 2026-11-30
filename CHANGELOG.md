@@ -7,6 +7,18 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-11-30 (fixes)
+
+- Changed. Cost guard: the 7-day window may spend $15 plus $1.60 per stored alpha. Before,
+  the limit was $1.60 x 0 = $0 while nothing had passed, so it blocked every new hypothesis.
+- Changed. An alpha whose platform checks are not finished is asked again after 10 minutes,
+  then after half its waiting time (at most 4 hours), and dropped after 3 days. Before, it
+  was re-asked every loop, about 1,800 times an hour.
+- Changed. Local self-correlation uses the daily PnL as it is; it was differenced although
+  the record set is already daily.
+- Changed. The scheduled run's face-check notice only says the check is needed; the job
+  opens the page and continues by itself.
+
 ## 2026-11-29 (weekly README)
 
 - Changed. README in five parts: version and run logic, design, performance, issues, direction.

@@ -228,13 +228,9 @@ class PnLAPI:
         return ["S1", "S2"]
 
 
-def _cum(changes: list[float]) -> dict[str, float]:
+def _daily(values: list[float]) -> dict[str, float]:
     start = date(2024, 1, 1)
-    out, total = {}, 0.0
-    for i, c in enumerate(changes):
-        total += c
-        out[(start + timedelta(days=i)).isoformat()] = total
-    return out
+    return {(start + timedelta(days=i)).isoformat(): v for i, v in enumerate(values)}
 
 
 def test_local_self_correlation_finds_the_closest_submitted_alpha(tmp_path: Path) -> None:
@@ -244,7 +240,7 @@ def test_local_self_correlation_finds_the_closest_submitted_alpha(tmp_path: Path
     base = [rng.gauss(0, 1) for _ in range(300)]
     other = [rng.gauss(0, 1) for _ in range(300)]
     near = [b + 0.2 * rng.gauss(0, 1) for b in base]
-    api = PnLAPI({"C": _cum(base), "S1": _cum(other), "S2": _cum(near)})
+    api = PnLAPI({"C": _daily(base), "S1": _daily(other), "S2": _daily(near)})
     sc = guards.SelfCorrelation(api, _cfg(tmp_path))
     value, who = sc.max_with_submitted("C")
     assert who == "S2" and value is not None and value > 0.9
@@ -252,6 +248,21 @@ def test_local_self_correlation_finds_the_closest_submitted_alpha(tmp_path: Path
     sc2.max_with_submitted("C")
     assert api.calls.count("S2") == 1  # submitted PnL comes from the cache the 2nd time
     assert guards.correlation({"a": 1.0}, {"a": 1.0}) is None  # too few days
+
+
+def test_daily_pnl_is_correlated_as_it_is_not_differenced() -> None:
+    import random
+
+    rng = random.Random(5)
+    a = [rng.gauss(0, 1) for _ in range(300)]
+    b = [x + 0.1 * rng.gauss(0, 1) for x in a]
+    # The record set is already daily: the values are kept as they are, not differenced.
+    assert guards._recent(_daily(a), 4) == _daily(a)
+    old = {"2015-01-02": 1.0, **_daily(a)}
+    assert "2015-01-02" not in guards._recent(old, 4)  # only the last 4 years
+    value = guards.correlation(guards._recent(_daily(a), 4), guards._recent(_daily(b), 4))
+    assert value is not None and value > 0.95
+    assert guards._recent({}, 4) == {}
 
 
 def test_local_self_correlation_failure_blocks_the_platform_check(tmp_path: Path) -> None:

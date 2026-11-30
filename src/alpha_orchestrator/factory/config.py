@@ -179,11 +179,13 @@ class Budget:
 class Cost:
     # Estimate: ~200 hypotheses/day x ~4 calls x ~$0.005 = ~$4, plus headroom.
     daily_usd_cap: float = 5.0
-    # Owner's target: LLM dollars per passing alpha. Checked over a trailing window once
-    # enough has been spent for the ratio to mean something.
+    # Owner's target: LLM dollars per passing alpha, over a trailing window. The window may
+    # spend a fixed search budget plus this much per alpha stored in it. Without the search
+    # budget the limit is 1.6 x 0 = $0 until the first pass, so it blocks for good.
     usd_per_pass_max: float = 1.6
     guard_window_days: int = 7
-    guard_min_spend_usd: float = 5.0
+    guard_min_spend_usd: float = 5.0  # below this the guard never blocks
+    guard_search_usd: float = 15.0  # spend allowed in the window before any alpha passes
 
 
 @dataclass
