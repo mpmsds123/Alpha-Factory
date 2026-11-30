@@ -1,0 +1,61 @@
+# Problems found in the factory, and the improvement each one calls for. Read by
+# `alpha-factory weekly`; generic wording only (this file is public).
+#   kind / match   event of the event log that shows the problem, counted per week
+#   until_stage    instead: open until that stage count is above zero
+#   fixed / fix    day and reference of the fix; the report still checks the log after it
+#   next           improvement shown under Direction while the issue is open
+issues:
+  - title: No alpha has cleared the platform's own checks yet
+    found: 2026-11-13
+    until_stage: platform_pass
+    next: Get a first passing alpha, by steering new hypotheses away from what is already
+      submitted and toward the current pool theme.
+  - title: The dollars-per-passing-alpha guard stops all new hypotheses (nothing stored yet,
+      so it stays shut until the spend leaves the 7-day window)
+    found: 2026-11-28
+    kind: open_blocked
+    match: "above \\$"
+    unit: blocked attempts
+    next: Give the cost guard a way to recover (for example a small daily allowance while
+      nothing has passed yet).
+  - title: Deferred platform checks are re-sent about every 2 seconds, which uses most of the
+      account's hourly request allowance
+    found: 2026-11-28
+    kind: platform_check_deferred
+    unit: deferred checks
+    next: Re-check a deferred alpha a few times an hour instead of every 2 seconds.
+  - title: Local self-correlation differences PnL that is already daily, so the 0.40 line is
+      measured on the wrong series
+    found: 2026-11-29
+    next: Correlate the daily PnL directly in the local self-correlation check.
+  - title: Runs that ended without a single simulation
+    found: 2026-11-27
+    kind: run_done
+    match: '"simulations": 0,'
+    unit: runs
+  - title: LLM provider refused or returned an empty answer
+    found: 2026-11-21
+    kind: run_done
+    match: LLM unavailable
+    unit: runs stopped
+    fixed: 2026-11-27
+    fix: "calls succeed since; empty replies are retried"
+  - title: Platform warnings were counted as failures on the regular route
+    found: 2026-11-26
+    fixed: 2026-11-27
+    fix: "#7"
+  - title: Alphas mixing datasets lost the single-dataset route
+    found: 2026-11-27
+    fixed: 2026-11-27
+    fix: "#8"
+  - title: The pool slot was not filled first
+    found: 2026-11-26
+    fixed: 2026-11-26
+    fix: "#5"
+  - title: Two face-check pages opened for one login
+    found: 2026-11-26
+    fixed: 2026-11-27
+    fix: "#4, and the scanner now waits for the factory's login"
+standing:
+  - Re-measure the thresholds marked "ledger" in `config.py` on this design's own data.
+  - Build the combined-alpha slot once single alphas pass.
