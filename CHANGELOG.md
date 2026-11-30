@@ -16,6 +16,7 @@ only), **Changed** (code or design), **Open** (unresolved).
   the in-sample Sharpe of the equal-weight portfolio of submitted alphas.
 - Changed. `scripts/weekly_readme.sh` does this every Sunday for this repository and the
   scanner's, in separate clones, and pushes only the README.
+- Changed. The weekly job runs from its own clone: a launchd shell may not read the Desktop.
 - Found. While writing it: the cost guard has blocked new hypotheses since 2026-11-28; deferred
   platform checks are re-sent about 1,800 times an hour; the local self-correlation differences
   PnL that is already daily. All three are listed as open; no logic changed here.
