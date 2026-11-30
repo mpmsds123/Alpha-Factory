@@ -16,18 +16,20 @@ issues:
     kind: open_blocked
     match: "above \\$"
     unit: blocked attempts
-    next: Give the cost guard a way to recover (for example a small daily allowance while
-      nothing has passed yet).
+    fixed: 2026-11-30
+    fix: "#11: a $15 7-day search budget plus $1.60 per stored alpha"
   - title: Deferred platform checks are re-sent about every 2 seconds, which uses most of the
       account's hourly request allowance
     found: 2026-11-28
     kind: platform_check_deferred
     unit: deferred checks
-    next: Re-check a deferred alpha a few times an hour instead of every 2 seconds.
+    fixed: 2026-11-30
+    fix: "#11: re-checked after 10 minutes, then at most every 4 hours; dropped after 3 days"
   - title: Local self-correlation differences PnL that is already daily, so the 0.40 line is
       measured on the wrong series
     found: 2026-11-29
-    next: Correlate the daily PnL directly in the local self-correlation check.
+    fixed: 2026-11-30
+    fix: "#11"
   - title: Runs that ended without a single simulation
     found: 2026-11-27
     kind: run_done

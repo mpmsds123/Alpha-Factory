@@ -12,10 +12,15 @@ Before the platform's checks: the local self-correlation check (guards.py). A pl
 local correlation failure is written on the hypothesis so the loop can retry it once with
 the fix table's instruction, and a production-correlation failure puts the expression's
 fields on the crowded list (regular route only: the pool route ignores that test).
+
+When the platform has not finished a check (or its check quota is spent), the alpha waits:
+it is asked again after 10 minutes, then after half its waiting time so far (at most 4
+hours), and after 3 days of "not computed yet" it is dropped. The wait is kept in gate_note.
 """
 
 import math
-from datetime import datetime
+import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +40,24 @@ from alpha_orchestrator.factory.models import (
 )
 
 CORRELATION_CHECKS = ("SELF_CORRELATION", "PROD_CORRELATION")
+RECHECK_MIN = timedelta(minutes=10)
+RECHECK_MAX = timedelta(hours=4)
+GIVE_UP = timedelta(days=3)
+_WAIT = re.compile(r"^waiting since (\S+), next (\S+): ")
+
+
+def waiting(note: str) -> tuple[datetime, datetime] | None:
+    """(waiting since, next check) from a gate_note written by wait_note."""
+    m = _WAIT.match(note or "")
+    if m is None:
+        return None
+    return datetime.fromisoformat(m.group(1)), datetime.fromisoformat(m.group(2))
+
+
+def wait_note(since: datetime, now: datetime, reason: str) -> str:
+    """The gate_note of an alpha whose checks are not done: when to ask again."""
+    step = min(RECHECK_MAX, max(RECHECK_MIN, (now - since) / 2))
+    return f"waiting since {since.isoformat()}, next {(now + step).isoformat()}: {reason}"
 
 
 def suspicious(sim: SimulationORM, search: Search) -> bool:
@@ -216,22 +239,25 @@ def evaluate(
     ledger: Ledger,
     config: FactoryConfig,
     selfcorr: guards.SelfCorrelation | None = None,
+    now: datetime | None = None,
 ) -> list[str]:
     """Run every train-passing simulation through the OOS, local and platform gates;
-    store the survivors for review. Return the alpha ids stored this time."""
+    store the survivors for review. Return the alpha ids stored this time. An alpha still
+    waiting on the platform is skipped until its next check time."""
+    now = now or datetime.now(UTC)
     mark_train(ledger, config)
     with ledger.session() as s:
-        todo = [
-            (sim.id, sim.alpha_id)
-            for sim in s.scalars(
-                select(SimulationORM).where(
-                    SimulationORM.train_pass.is_(True),
-                    SimulationORM.review == Review.NONE,
-                    SimulationORM.checks_pass.is_(None),
-                )
+        todo = []
+        for row in s.scalars(
+            select(SimulationORM).where(
+                SimulationORM.train_pass.is_(True),
+                SimulationORM.review == Review.NONE,
+                SimulationORM.checks_pass.is_(None),
             )
-            if sim.alpha_id
-        ]
+        ):
+            wait = waiting(row.gate_note)
+            if row.alpha_id and (wait is None or wait[1] <= now):
+                todo.append((row.id, row.alpha_id))
     stored: list[str] = []
     for sid, alpha_id in todo:
         with ledger.session() as s:
@@ -272,11 +298,20 @@ def evaluate(
             sim = s.get(SimulationORM, sid)
             assert sim is not None
             sim.submission_check = checks
+            wait = waiting(sim.gate_note)
+            since = wait[0] if wait else now
             if quota_only(checks):
+                sim.gate_note = wait_note(since, now, "check quota")
                 ledger.log("platform_check_deferred", alpha=alpha_id, reason="quota")
                 continue
             ok, route = accepts(checks, config, pool_slot)
             if ok is None:
+                if now - since >= GIVE_UP:
+                    sim.checks_pass = False
+                    sim.gate_note = f"platform never finished: {route}"
+                    ledger.log("platform_check_dropped", alpha=alpha_id, reason=route)
+                    continue
+                sim.gate_note = wait_note(since, now, route)
                 ledger.log("platform_check_deferred", alpha=alpha_id, reason=route)
                 continue
             sim.checks_pass = ok

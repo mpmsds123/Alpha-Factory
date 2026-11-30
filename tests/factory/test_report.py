@@ -82,8 +82,10 @@ def test_guard_daily_cap_and_cost_per_alpha() -> None:
     _seed(ledger, usd=4.0, stored=0)
     assert report.guard(ledger, cfg) == ""  # under the minimum spend
     _seed(ledger, usd=2.0, stored=0)
-    assert "per alpha" in report.guard(ledger, cfg)
-    _seed(ledger, usd=0.0, stored=4)  # 6.0 for 4 alphas = 1.5 each
+    assert report.guard(ledger, cfg) == ""  # 6.0 with no pass yet: inside the search budget
+    _seed(ledger, usd=10.0, stored=0)
+    assert "per alpha" in report.guard(ledger, cfg)  # 16.0 > 15.0 + 1.6 x 0
+    _seed(ledger, usd=0.0, stored=1)  # 16.0 <= 15.0 + 1.6 x 1
     assert report.guard(ledger, cfg) == ""
     cfg.cost.daily_usd_cap = 5.0
     _seed(ledger, usd=0.0, stored=0)

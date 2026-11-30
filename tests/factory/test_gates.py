@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from alpha_orchestrator.factory import gates
@@ -94,7 +95,30 @@ def test_evaluate_runs_the_gate_sequence() -> None:
     assert _get(ledger, pending).checks_pass is None  # retried next time
     assert _get(ledger, quota).checks_pass is None
     api.checks["A5"] = api.check("A0")
-    assert gates.evaluate(api, ledger, CFG) == ["A5"]  # type: ignore[arg-type]
+    assert gates.evaluate(api, ledger, CFG) == []  # type: ignore[arg-type]  # waits 10 min
+    later = datetime.now(UTC) + timedelta(minutes=11)
+    assert gates.evaluate(api, ledger, CFG, now=later) == ["A5"]  # type: ignore[arg-type]
+
+
+def test_unfinished_checks_back_off_then_give_up() -> None:
+    ledger = Ledger("sqlite://")
+    api = FakeAPI()
+    sid = _add(ledger, 0)
+    api.checks["A0"] = [{"name": "POWER_POOL_CORRELATION", "result": "PENDING"}]
+    asked: list[str] = []
+    real = api.check
+    api.check = lambda a: asked.append(a) or real(a)  # type: ignore[method-assign]
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    for minutes in range(0, 60, 2):  # the old loop asked every chunk, ~every 2 seconds
+        gates.evaluate(api, ledger, CFG, now=t0 + timedelta(minutes=minutes))  # type: ignore[arg-type]
+    assert len(asked) == 5  # at 0, 10, 20, 30 and 46 minutes, not 30 times
+    since, nxt = gates.waiting(_get(ledger, sid).gate_note) or (None, None)
+    assert since == t0 and nxt == t0 + timedelta(minutes=69)  # 46 + 46 / 2
+    gates.evaluate(api, ledger, CFG, now=t0 + timedelta(days=3, minutes=1))  # type: ignore[arg-type]
+    sim = _get(ledger, sid)
+    assert sim.checks_pass is False and sim.gate_note.startswith("platform never finished")
+    assert gates.wait_note(t0, t0 + timedelta(days=2), "x").endswith(": x")
+    assert gates.waiting("stored") is None
 
 
 def test_approve_is_the_only_submit_path() -> None:

@@ -131,7 +131,7 @@ def test_daily_retries_pauses_and_stops_on_face_check(
     calls: list[float] = []
     codes = iter([3, 3, 0])
 
-    def fake_run(minutes: float, config: Path) -> None:
+    def fake_run(minutes: float, config: Path, scheduled: bool = False) -> None:
         calls.append(minutes)
         code = next(codes)
         if code:
@@ -142,7 +142,7 @@ def test_daily_retries_pauses_and_stops_on_face_check(
     assert RUNNER.invoke(cli.app, ["daily", "--config", cfg]).exit_code == 0
     assert len(calls) == 3  # two pauses, then a normal finish
 
-    def face(minutes: float, config: Path) -> None:
+    def face(minutes: float, config: Path, scheduled: bool = False) -> None:
         calls.append(minutes)
         raise typer.Exit(2)
 

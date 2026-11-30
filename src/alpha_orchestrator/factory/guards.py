@@ -13,7 +13,6 @@ import json
 import math
 from collections.abc import Iterable
 from datetime import date, timedelta
-from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -68,18 +67,14 @@ class PnLSource(Protocol):
     def submitted_alphas(self) -> list[str]: ...
 
 
-def _changes(pnl: dict[str, float], years: int) -> dict[str, float]:
-    """Daily PnL changes over the last `years` years (the platform's PnL is cumulative)."""
-    days = sorted(pnl)
-    if len(days) < 2:
+def _recent(pnl: dict[str, float], years: int) -> dict[str, float]:
+    """The last `years` years of daily PnL. The daily-pnl record set is already one value
+    per day (not a running total), so it is correlated as it is, not differenced."""
+    if not pnl:
         return {}
-    last = date.fromisoformat(days[-1][:10])
+    last = date.fromisoformat(max(pnl)[:10])
     start = (last - timedelta(days=365 * years)).isoformat()
-    out = {}
-    for prev, day in pairwise(days):
-        if day >= start:
-            out[day] = pnl[day] - pnl[prev]
-    return out
+    return {day: value for day, value in pnl.items() if day >= start}
 
 
 def correlation(a: dict[str, float], b: dict[str, float]) -> float | None:
@@ -124,12 +119,12 @@ class SelfCorrelation:
     def max_with_submitted(self, alpha_id: str) -> tuple[float | None, str]:
         """(highest correlation with a submitted alpha, that alpha's id)."""
         years = self.config.checks.self_corr_years
-        mine = _changes(self._pnl(alpha_id, cache=False), years)
+        mine = _recent(self._pnl(alpha_id, cache=False), years)
         best: tuple[float | None, str] = (None, "")
         for other in self.submitted():
             if other == alpha_id:
                 continue
-            c = correlation(mine, _changes(self._pnl(other, cache=True), years))
+            c = correlation(mine, _recent(self._pnl(other, cache=True), years))
             if c is not None and (best[0] is None or c > best[0]):
                 best = (c, other)
         return best
