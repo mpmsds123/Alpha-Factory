@@ -7,6 +7,19 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-11-29 (weekly README)
+
+- Changed. README in five parts: version and run logic, design, performance, issues, direction.
+  `alpha-factory weekly --write` now rewrites parts 1, 3, 4 and 5 from the database, the event
+  log, the scanner's store and `weekly_issues.yaml`; `--day` sets the last day of the week.
+- Changed. Week-by-week table: backtests, held-out passes, passing alphas, submissions and
+  the in-sample Sharpe of the equal-weight portfolio of submitted alphas.
+- Changed. `scripts/weekly_readme.sh` does this every Sunday for this repository and the
+  scanner's, in separate clones, and pushes only the README.
+- Found. While writing it: the cost guard has blocked new hypotheses since 2026-11-28; deferred
+  platform checks are re-sent about 1,800 times an hour; the local self-correlation differences
+  PnL that is already daily. All three are listed as open; no logic changed here.
+
 ## 2026-11-27 (weekly)
 
 - Ran. 2026-11-21 to 2026-11-27: 192 hypotheses, 916 expressions proposed (420 passed local checks), 442 simulations, LLM cost $3.09.

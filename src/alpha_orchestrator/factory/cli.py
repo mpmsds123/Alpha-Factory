@@ -331,19 +331,23 @@ def stats(config: ConfigOpt = DEFAULT_CONFIG) -> None:
 @app.command()
 def weekly(
     write: Annotated[bool, typer.Option("--write", help="update README.md in place")] = False,
+    day: Annotated[str, typer.Option(help="last day of the week, YYYY-MM-DD")] = "",
     config: ConfigOpt = DEFAULT_CONFIG,
 ) -> None:
-    """The weekly performance table (README) and changelog lines, from the database."""
+    """The weekly README blocks (version, performance, issues, direction) and changelog lines,
+    from the database. The README is the one next to the config file."""
+    from datetime import date
+
     from alpha_orchestrator.factory import weekly as wk
 
     cfg, ledger = _ctx(config)
-    body, lines = wk.report(ledger, cfg)
+    repo = Path(config).resolve().parent
+    blocks, lines = wk.report(ledger, cfg, repo, date.fromisoformat(day) if day else None)
     if write:
-        readme = Path(config).resolve().parent / "README.md"
-        changed = wk.write_readme(readme, body)
-        typer.echo(f"{readme}: {'updated' if changed else 'already current'}")
+        changed = wk.write_readme(repo / "README.md", blocks)
+        typer.echo(f"{repo / 'README.md'}: {'updated' if changed else 'already current'}")
     else:
-        typer.echo(body)
+        typer.echo("\n\n".join(blocks.values()))
     typer.echo("\n" + lines)
 
 

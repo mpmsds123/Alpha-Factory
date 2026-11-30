@@ -6,7 +6,31 @@ every budget, gate and stop. It runs every night on a schedule and aims for four
 day, one per daily slot. By default each alpha waits for your approval; a switch makes
 submission automatic.
 
-## The problem
+## 1. Version and run logic
+
+<!-- version:start -->
+Version 0.5.0, last code change 738a0d6 (2026-11-27). Updated 2026-11-29.
+<!-- version:end -->
+
+One run, from start to finish:
+
+1. A scheduled job starts `alpha-factory daily` at 15:00 Pacific. It reuses the scanner's
+   login if that is still valid; otherwise it opens the face check and waits for it.
+2. The program picks the emptiest daily slot, a dataset and a field. The LLM writes a
+   hypothesis and 1-3 expressions, which are checked locally before any simulation.
+3. Expressions that pass are simulated with the last 2 years held out. The LLM diagnoses
+   the result and either changes one thing, revises the idea or drops it, within a fixed budget.
+4. A result goes through the train gate, then the held-out gate, then the platform's checks.
+   One that clears all three is stored for review; nothing is submitted without approval.
+5. The run stops when the 4 slots are filled, the budget or the cost guard says so, or at
+   20:45, before the quota day resets. Progress tables and the memory files are rewritten.
+
+## 2. Design
+
+Stable: it changes only when the design really changes, and each change is listed with its
+reason at the end of this section.
+
+### The problem
 
 Fixed-template scanners cover what their templates can express and nothing else. Free
 LLM generation covers more, but it overfits: thousands of loosely motivated variants,
@@ -14,7 +38,7 @@ selected on in-sample results, look good and then fail out of sample. This facto
 **hypotheses**, not field × template combinations, and searches each one with a small,
 fixed budget, a stopping rule and a held-out period.
 
-## How it works
+### How it works
 
 ```
 program: pick a dataset and a field        (Thompson draw; coverage, family, usage rules)
@@ -62,7 +86,7 @@ you:     review approve                     the only path that submits
   call; turnover too low → shorter windows; Sharpe below the line → windows, then
   operator form, then another field). The LLM must make exactly that change.
 * **Local checks before the platform's.** Daily-PnL self-correlation against every
-  submitted alpha (line 0.60, under the platform's 0.7), a crowded-field list that new
+  submitted alpha (line 0.40, under the platform's 0.7), a crowded-field list that new
   hypotheses never draw from, and the platform's 64-operator cap per expression.
 * **Retry after a platform failure.** An alpha that passes the train and test gates but
   fails a platform check (correlation, weight concentration, sub-universe, ladder) is not
@@ -85,30 +109,78 @@ formulas, hypothesis-expression alignment, complexity limits), FunSearch/AlphaEv
 (a deterministic evaluator outside the LLM, best-so-far shown in the mutation prompt,
 each hypothesis its own island).
 
-## Recent performance
+### Design changes
 
-Refreshed every Friday by `alpha-factory weekly --write`, from the run database.
+| Date | Change | Reason |
+|---|---|---|
+| 2026-11-27 | Single-dataset slots only; local self-correlation line 0.40 (#8) | Mixing datasets loses the single-dataset route and is paid at the lowest multiplier; new alphas must add to the submitted ones |
+| 2026-11-26 | Pool-slot alphas judged by the pool route; warnings no longer block (#7) | All of the first alphas through the held-out gate were rejected on the regular route's correlation test, and every warning was counted as a failure |
+| 2026-11-26 | Pool slot filled first each day (#5) | 240 of the 249 expressions written for the other slots were rejected, leaving 9 simulations |
+| 2026-11-26 | One login shared with the scanner (#4) | Each program asked for its own face check |
+| 2026-11-25 | Daily slots, fix table, local checks, platform retry, memory files, schedule (#2) | Move from hand-started runs to a scheduled daily run with a fixed output target |
+
+## 3. Performance
+
+Refreshed every Sunday evening by the weekly job, from the run database.
 Gates in order: round 1 (train Sharpe), train, the held-out test period, then the
 platform's own checks; an alpha that clears all of them is stored for review.
 
 <!-- performance:start -->
-Updated 2026-11-27 from the run database. This week: 2026-11-21 to 2026-11-27 (quota days, Pacific). All time: since 2026-11-13.
+| Week (Mon–Sun) | Backtests | Held-out passes | Passing alphas | Factory submissions | Account submissions | Portfolio Sharpe |
+|---|---:|---:|---:|---:|---:|---:|
+| 2026-11-23 to 2026-11-29 | 912 | 43 | 0 | 0 | 3 | 7.15 |
+| 2026-11-16 to 2026-11-22 | 571 | 0 | 0 | 0 | 0 | 6.86 |
+| 2026-11-09 to 2026-11-15 | 681 | 0 | 0 | 0 | 3 | 6.86 |
+
+Portfolio Sharpe: equal-weight sum of the daily PnL of every alpha the account had submitted by the end of that week (77 now), last 4 simulated years. It is in-sample, and includes alphas from the sibling scanner.
+
+Updated 2026-11-29 from the run database. This week: 2026-11-23 to 2026-11-29 (quota days, Pacific). All time: since 2026-11-13.
 
 | Stage | This week | Prior week | All time |
 |---|---:|---:|---:|
-| Hypotheses opened | 192 | 161 | 683 |
-| Expressions proposed | 916 | 703 | 3,294 |
-| Expressions passing local checks | 420 | 496 | 1,633 |
-| Simulations completed | 442 | 466 | 1,589 |
-| Round-1 gate cleared (hypotheses) | 36 | 2 | 41 |
-| Train gate passed | 30 | 0 | 30 |
-| Test-period gate passed | 24 | 0 | 24 |
+| Hypotheses opened | 355 | 190 | 875 |
+| Expressions proposed | 1,675 | 832 | 4,182 |
+| Expressions passing local checks | 931 | 579 | 2,227 |
+| Simulations completed | 912 | 571 | 2,164 |
+| Round-1 gate cleared (hypotheses) | 74 | 2 | 79 |
+| Train gate passed | 63 | 0 | 63 |
+| Test-period gate passed | 43 | 0 | 43 |
 | Platform checks passed | 0 | 0 | 0 |
 | Stored for review | 0 | 0 | 0 |
-| Share of expressions passing local checks | 45.9% | 70.6% | 49.6% |
-| LLM cost (USD) | 3.09 | 1.70 | 8.66 |
-| LLM cost per simulation (USD) | 0.007 | 0.004 | 0.005 |
+| Share of expressions passing local checks | 55.6% | 69.6% | 53.3% |
+| LLM cost (USD) | 5.01 | 2.01 | 10.89 |
+| LLM cost per simulation (USD) | 0.005 | 0.004 | 0.005 |
 <!-- performance:end -->
+
+## 4. Issues found
+
+Still open, or found, fixed or seen this week. An issue counts as fixed only when the event
+log shows no occurrence after the fix. The list is `weekly_issues.yaml`.
+
+<!-- issues:start -->
+| Issue | Found | Seen this week | Status |
+|---|---|---:|---|
+| No alpha has cleared the platform's own checks yet | 2026-11-13 | – | open |
+| The dollars-per-passing-alpha guard stops all new hypotheses (nothing stored yet, so it stays shut until the spend leaves the 7-day window) | 2026-11-28 | 1,179 blocked attempts | open |
+| Deferred platform checks are re-sent about every 2 seconds, which uses most of the account's hourly request allowance | 2026-11-28 | 23,905 deferred checks | open |
+| Local self-correlation differences PnL that is already daily, so the 0.40 line is measured on the wrong series | 2026-11-29 | – | open |
+| Runs that ended without a single simulation | 2026-11-27 | 2 runs | open |
+| LLM provider refused or returned an empty answer | 2026-11-21 | 2 runs stopped | fixed 2026-11-27 (calls succeed since; empty replies are retried) |
+| Platform warnings were counted as failures on the regular route | 2026-11-26 | – | fixed 2026-11-27 (#7) |
+| Alphas mixing datasets lost the single-dataset route | 2026-11-27 | – | fixed 2026-11-27 (#8) |
+| The pool slot was not filled first | 2026-11-26 | – | fixed 2026-11-26 (#5) |
+| Two face-check pages opened for one login | 2026-11-26 | – | fixed 2026-11-27 (#4, and the scanner now waits for the factory's login) |
+<!-- issues:end -->
+
+## 5. Direction
+
+The next improvements, taken from the open issues:
+
+<!-- direction:start -->
+1. Get a first passing alpha, by steering new hypotheses away from what is already submitted and toward the current pool theme.
+2. Give the cost guard a way to recover (for example a small daily allowance while nothing has passed yet).
+3. Re-check a deferred alpha a few times an hour instead of every 2 seconds.
+<!-- direction:end -->
 
 ## Quick start
 
@@ -142,7 +214,7 @@ alpha-factory daily                   # what the schedule runs (slots, restarts,
 alpha-factory schedule --hour 1 --write   # write the macOS launchd job for `daily`
 alpha-factory review list             # alphas that passed every gate
 alpha-factory review approve <id>     # submit one (cannot be undone)
-alpha-factory weekly --write          # refresh the Recent performance table below
+alpha-factory weekly --write          # refresh sections 1, 3, 4 and 5 of this README
 ```
 
 `alpha-factory run`, `status`, `stats`, `priors add`, `review reject` and `recover-batch`

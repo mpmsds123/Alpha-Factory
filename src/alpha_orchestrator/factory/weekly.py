@@ -1,4 +1,4 @@
-"""Weekly performance: the README table and the changelog lines, recomputed from the database.
+"""Weekly report: the README blocks and the changelog lines, recomputed from the database.
 
 Counts and rates only (no expressions, fields or dataset names), so the output is safe for
 the public README. A week is the 7 quota days ending on the report day.
@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from alpha_orchestrator.factory import weekly_sections as sections
 from alpha_orchestrator.factory.config import FactoryConfig
 from alpha_orchestrator.factory.ledger import Ledger
 from alpha_orchestrator.factory.report import _day, stage_rows
@@ -115,17 +116,37 @@ def put_section(readme: str, body: str) -> str:
     return readme.rstrip("\n") + "\n\n" + section
 
 
-def report(ledger: Ledger, config: FactoryConfig, now: datetime | None = None) -> tuple[str, str]:
-    """(README section body, changelog lines) for the quota day containing `now`."""
+def report(
+    ledger: Ledger, config: FactoryConfig, repo: Path, day: date | None = None
+) -> tuple[dict[str, str], str]:
+    """({README block name: text}, changelog lines) for the week ending on `day` (default:
+    the current quota day). `repo` is the checkout whose README, issues file and version
+    are used."""
     rows, _ = stage_rows(ledger, config)
-    today = date.fromisoformat(_day(now or datetime.now().astimezone(), config))
-    return table(rows, today), changelog_lines(rows, today)
+    today = day or date.fromisoformat(_day(datetime.now().astimezone(), config))
+    rows = [r for r in rows if r["day"] <= today.isoformat()]
+    issues, standing = sections.load_issues(repo / sections.ISSUES_FILE)
+    seen = sections.count_events(ledger, issues, config)
+    found, direction = sections.issues_and_direction(issues, standing, seen, totals(rows), today)
+    blocks = {
+        "version": sections.version(repo, today),
+        "performance": sections.performance(ledger, config, rows, today)
+        + "\n\n"
+        + table(rows, today),
+        "issues": found,
+        "direction": direction,
+    }
+    return blocks, changelog_lines(rows, today)
 
 
-def write_readme(path: Path, body: str) -> bool:
+def write_readme(path: Path, blocks: dict[str, str]) -> bool:
     """Update the README in place; True when it changed."""
     old = path.read_text(encoding="utf-8")
-    new = put_section(old, body)
+    new = old
+    for name, body in blocks.items():
+        new = (
+            put_section(new, body) if name == "performance" else sections.put_block(new, name, body)
+        )
     if new != old:
         path.write_text(new, encoding="utf-8")
     return new != old
