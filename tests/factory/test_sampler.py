@@ -151,6 +151,52 @@ def test_choose_dataset_stays_then_draws_by_arm() -> None:
             sampler.choose_dataset(s, cfg, random.Random(0), skip={("R1", "poor"), ("R1", "good")})
             is None
         )
+        cfg.policy.regions = []
+        assert sampler.choose_dataset(s, cfg, random.Random(0), regions={"R9"}).dataset_id == (  # type: ignore[union-attr]
+            "elsewhere"
+        )
+        assert sampler.choose_dataset(s, cfg, random.Random(0), regions={"R7"}) is None
+
+
+def test_current_theme_regions() -> None:
+    from datetime import timedelta
+
+    from alpha_orchestrator.factory.util import utc_now
+
+    ledger = Ledger("sqlite://")
+    now = utc_now()
+    themes = {
+        "name": "MATCHES_THEMES",
+        "result": "WARNING",
+        "themes": [{"name": "R9/D1 Power Pool Dec"}, {"name": "R1/D1 Other Theme"}],
+    }
+    with ledger.session() as s:
+        assert sampler.current_theme_regions(s, now) == set()
+        h = HypothesisORM(region="R", dataset_id="c")
+        s.add(h)
+        s.flush()
+        e = ExpressionORM(hypothesis_id=h.id, expression="x")
+        s.add(e)
+        s.flush()
+        base = {
+            "expression_id": e.id,
+            "hypothesis_id": h.id,
+            "region": "R",
+            "delay": 1,
+            "settings": {},
+        }
+        s.add(SimulationORM(**base, fingerprint="f1", submission_check=[themes], completed_at=now))
+        s.add(
+            SimulationORM(
+                **base,
+                fingerprint="f2",
+                submission_check=[{**themes, "themes": [{"name": "R2/D1 Power Pool"}]}],
+                completed_at=now - timedelta(days=30),
+            )
+        )
+        s.flush()
+        assert sampler.current_theme_regions(s, now) == {"R9"}
+        assert sampler.current_theme_regions(s, now + timedelta(days=8)) == set()
 
 
 class FakeAPI:

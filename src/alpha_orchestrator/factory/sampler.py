@@ -14,11 +14,13 @@ import random
 import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from alpha_orchestrator.factory import pool
 from alpha_orchestrator.factory.config import FactoryConfig
 from alpha_orchestrator.factory.models import (
     CatalogORM,
@@ -27,6 +29,7 @@ from alpha_orchestrator.factory.models import (
     Review,
     SimulationORM,
 )
+from alpha_orchestrator.factory.util import utc_now
 
 # Official docs: technical fields (timestamps, dates, symbol identifiers) rarely carry alpha.
 TECHNICAL = re.compile(
@@ -36,6 +39,7 @@ TECHNICAL = re.compile(
 )
 FIELD_TYPES = ("MATRIX", "VECTOR")  # a grouping field is not a signal on its own
 UNTAPPED_POOL = 10  # draw among the 10 least-used eligible fields
+THEME_DAYS = 7  # a platform check older than this says nothing about this month's pool themes
 HELPERS_SHOWN = 20  # other fields offered as helpers (one per family)
 
 
@@ -134,11 +138,16 @@ def choose_dataset(
     config: FactoryConfig,
     rng: random.Random,
     skip: set[tuple[str, str]] | None = None,
+    regions: set[str] | None = None,
 ) -> CatalogORM | None:
-    """The current dataset, or a new one by Thompson draw."""
+    """The current dataset, or a new one by Thompson draw; only in `regions` when given."""
     skip = skip or set()
     current = _current(s, config)
-    if current is not None and _key(current) not in skip:
+    if (
+        current is not None
+        and _key(current) not in skip
+        and (not regions or current.region in regions)
+    ):
         return current
     arms = arm_counts(s, config)
     best: tuple[float, CatalogORM] | None = None
@@ -147,6 +156,8 @@ def choose_dataset(
             continue
         if config.policy.regions and d.region not in config.policy.regions:
             continue
+        if regions and d.region not in regions:
+            continue
         if dataset_status(s, config, d.region, d.dataset_id):
             continue
         hit, miss = arms.get((d.category, d.region), (0, 0))
@@ -154,6 +165,27 @@ def choose_dataset(
         if best is None or draw > best[0]:
             best = (draw, d)
     return best[1] if best else None
+
+
+def current_theme_regions(s: Session, now: datetime | None = None) -> set[str]:
+    """Regions the pool route accepts now, read from the newest platform check of the last
+    THEME_DAYS days; empty when unknown. On 2026-12-03 all 9 pool-slot alphas that reached
+    the pool route failed it for their region (Global, Europe) while the only pool theme
+    was for another region."""
+    since = (now or utc_now()) - timedelta(days=THEME_DAYS)
+    rows = s.scalars(
+        select(SimulationORM.submission_check)
+        .where(
+            SimulationORM.submission_check.is_not(None),
+            SimulationORM.completed_at >= since,
+        )
+        .order_by(SimulationORM.completed_at.desc())
+        .limit(50)
+    )
+    for checks in rows:
+        if any(c.get("name") == pool.THEMES for c in checks or []):
+            return pool.theme_regions(checks)
+    return set()
 
 
 def eligible(f: CatalogORM, config: FactoryConfig) -> bool:
