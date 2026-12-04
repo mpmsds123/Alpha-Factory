@@ -217,7 +217,15 @@ class Factory:
                 if not skip:
                     self.ledger.log("open_blocked", reason="every daily slot is filled")
                 return None
-            pick = self._pick()
+            regions: set[str] = set()
+            if not slot.outside_pool:  # the pool route needs a current theme of the region
+                with self.ledger.session() as s:
+                    regions = sampler.current_theme_regions(s)
+            pick = self._pick(regions) if regions else None
+            if pick is None and regions:
+                self.ledger.log("theme_regions_empty", regions=sorted(regions))
+            if pick is None:
+                pick = self._pick()
             if pick is None:
                 return None
             partner: list[Any] = []
@@ -306,11 +314,11 @@ class Factory:
         self.expressions(hid, self.config.search.first_round)
         return hid
 
-    def _pick(self) -> sampler.Pick | None:
+    def _pick(self, regions: set[str] | None = None) -> sampler.Pick | None:
         skip: set[tuple[str, str]] = set()
         for _ in range(FIELD_DRAWS):
             with self.ledger.session() as s:
-                d = sampler.choose_dataset(s, self.config, self.rng, skip)
+                d = sampler.choose_dataset(s, self.config, self.rng, skip, regions)
                 if d is None:
                     return None
                 has_fields = bool(sampler.dataset_fields(s, d))

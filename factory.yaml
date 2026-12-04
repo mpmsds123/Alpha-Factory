@@ -30,4 +30,6 @@ slots:
     - {name: single_dataset, outside_pool: true, max_operators: 64, max_fields: 6}
 
 checks:
-  local_self_corr_max: 0.40   # was 0.60: keep new alphas apart from submitted ones (value factor ranks the combo)
+  # 2026-12-03: back to the 0.60 default. At 0.40, 5 of the 15 alphas that cleared every performance test were
+  # dropped here (0.42-0.54) although the platform's own limit is 0.70; none reached review. The owner chose this.
+  local_self_corr_max: 0.60

@@ -58,6 +58,16 @@ def _pool_themes(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def theme_regions(checks: list[dict[str, Any]]) -> set[str]:
+    """Regions of the current pool themes named in a check ('R1/D1 ...' -> 'R1')."""
+    return {
+        str(t.get("name", "")).split("/")[0].strip().upper()
+        for c in _pool_themes(checks)
+        for t in c.get("themes") or []
+        if "power pool" in str(t.get("name", "")).lower() and "/" in str(t.get("name", ""))
+    }
+
+
 def verdict(checks: list[dict[str, Any]]) -> tuple[bool | None, str]:
     """(True, kind) when the pool route accepts the alpha, (False, why) when it does not,
     (None, why) while the platform is still computing what decides it."""

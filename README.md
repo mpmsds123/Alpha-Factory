@@ -78,7 +78,8 @@ you:     review approve                     the only path that submits
   datasets mixed, so the multi-dataset slot was removed in `factory.yaml` (2026-11-27).
   The pool slot is filled first each day. A pool alpha is judged by the pool's own tests
   (pool correlation, a current pool theme, a written Idea / Rationale description), not
-  by the regular production correlation, which it is allowed to fail.
+  by the regular production correlation, which it is allowed to fail. Its dataset comes
+  from a region with a current pool theme, read from the newest platform check.
   After that, each new hypothesis works for the emptiest slot; the slot sets its expression limits.
   When the day's 4 are stored, nothing new opens.
 * **Fix table.** A failing round is not diagnosed freely: its numbers map to one fix
@@ -86,7 +87,7 @@ you:     review approve                     the only path that submits
   call; turnover too low → shorter windows; Sharpe below the line → windows, then
   operator form, then another field). The LLM must make exactly that change.
 * **Local checks before the platform's.** Daily-PnL self-correlation against every
-  submitted alpha (line 0.40, under the platform's 0.7), a crowded-field list that new
+  submitted alpha (line 0.60, under the platform's 0.7), a crowded-field list that new
   hypotheses never draw from, and the platform's 64-operator cap per expression.
 * **Retry after a platform failure.** An alpha that passes the train and test gates but
   fails a platform check (correlation, weight concentration, sub-universe, ladder) is not
@@ -113,6 +114,7 @@ each hypothesis its own island).
 
 | Date | Change | Reason |
 |---|---|---|
+| 2026-12-03 | Local self-correlation line back to 0.60; pool-slot datasets from the current pool-theme regions | 5 alphas that cleared every performance test were dropped at 0.40; every pool-route alpha failed for its region |
 | 2026-11-27 | Single-dataset slots only; local self-correlation line 0.40 (#8) | Mixing datasets loses the single-dataset route and is paid at the lowest multiplier; new alphas must add to the submitted ones |
 | 2026-11-26 | Pool-slot alphas judged by the pool route; warnings no longer block (#7) | All of the first alphas through the held-out gate were rejected on the regular route's correlation test, and every warning was counted as a failure |
 | 2026-11-26 | Pool slot filled first each day (#5) | 240 of the 249 expressions written for the other slots were rejected, leaving 9 simulations |

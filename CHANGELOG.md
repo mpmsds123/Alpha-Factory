@@ -7,6 +7,18 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-03 (fixes)
+
+- Found. Of 4,131 simulations, 15 cleared every performance test and none reached review: 8 were
+  too close to production alphas and failed the pool route because no pool theme covered their
+  region, 5 were dropped by the local self-correlation line (0.42-0.54 against 0.40), 1 fell
+  short on fitness and 1 is waiting. DeepSeek spend $21.24 in all.
+- Changed. Local self-correlation line back to 0.60 (the platform's own limit is 0.70). The 5
+  alphas dropped at 0.40 are checked again.
+- Changed. A pool-slot hypothesis draws its dataset from the regions of the current pool themes,
+  read from the newest platform check of the last 7 days; any region when none is known or none
+  of those regions has a usable dataset.
+
 ## 2026-11-30 (fixes)
 
 - Changed. Cost guard: the 7-day window may spend $15 plus $1.60 per stored alpha. Before,
