@@ -347,9 +347,16 @@ class Simulator:
         )
         results: dict[int, dict[str, Any]] = {}
         unmatched: list[str] = []
+        repeated: list[str] = []
 
         def attach(alpha_id: str) -> None:
             """Match a platform alpha back to the simulation that produced it."""
+            if any(r["alpha_id"] == alpha_id for r in results.values()):
+                # the platform answered two requests with one alpha (e.g. two names for
+                # the same data field): the first match keeps it, the other request fails
+                self.ledger.log("batch_result_repeated", batch=batch_id, alpha_id=alpha_id)
+                repeated.append(alpha_id)
+                return
             alpha = self.api.alpha(alpha_id)
             code = (alpha.get("regular") or {}).get("code")
             actual = alpha.get("settings") or {}
@@ -393,6 +400,7 @@ class Simulator:
             if unmatched and not results:
                 self._quarantine(batch_id)
                 raise AmbiguousRequest(f"Batch {batch_id}: result identity mismatch")
+            errors += [f"platform returned alpha {a} for another request too" for a in repeated]
             reason = " | ".join(sorted(set(errors)))
             for mid in member_ids:
                 if mid not in results:
