@@ -124,3 +124,26 @@ def test_same_request_ignores_unechoed_settings() -> None:
     assert same_request("a(b)", {"decay": 0}, row)
     assert not same_request("a(b)", {"decay": 4}, row)
     assert not same_request("a(c)", {"decay": 0}, row)
+
+
+def test_repeated_alpha_in_batch_fails_one_request_and_keeps_running() -> None:
+    """Two requests answered with one alpha (two names for one field): no safe stop."""
+    sim, ledger, api = _sim()
+    ids = _queue(ledger, ["op(f0)", "op(f1)", "op(alias_of_f0)"])
+    poll = api.poll
+
+    def poll_with_repeat(location: str):  # type: ignore[no-untyped-def]
+        progress = poll(location)
+        first, last = progress.children[0], progress.children[-1]
+        api._child[last] = api._child[first]
+        return progress
+
+    api.poll = poll_with_repeat  # type: ignore[method-assign]
+    stats = sim.run(100)
+    assert (stats.completed, stats.failed, stats.stopped_because) == (2, 1, "queue empty")
+    assert len(ledger.events("batch_result_repeated")) == 1
+    with ledger.session() as s:
+        rows = [s.get(SimulationORM, i) for i in ids]
+        assert [r.status for r in rows if r] == [SimStatus.DONE, SimStatus.DONE, SimStatus.FAILED]
+        assert rows[2] is not None and "for another request too" in (rows[2].error or "")
+        assert s.get(BatchORM, rows[0].batch_id).status == "DONE"  # type: ignore[union-attr]
