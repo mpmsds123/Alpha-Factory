@@ -139,6 +139,8 @@ def test_daily_retries_pauses_and_stops_on_face_check(
 
     monkeypatch.setattr(cli, "run", fake_run)
     monkeypatch.setattr("time.sleep", lambda _: None)
+    # pin the time left: near the 21:00 quota reset the real clock leaves < 5 minutes
+    monkeypatch.setattr(cli, "_seconds_to_reset", lambda _config: 10 * 3600.0)
     assert RUNNER.invoke(cli.app, ["daily", "--config", cfg]).exit_code == 0
     assert len(calls) == 3  # two pauses, then a normal finish
 

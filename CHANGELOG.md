@@ -7,6 +7,26 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-04 (weekly)
+
+- Ran. 2026-11-28 to 2026-12-04: 804 hypotheses, 3,637 expressions proposed (2,539 passed local
+  checks), 2,351 simulations, LLM cost $12.80.
+- Found. Round-1 gate cleared by 109 hypotheses; train gate 56, test-period gate 32, platform
+  checks 0; 0 stored for review.
+- Changed. Self-correlation line back to 0.60; pool-slot datasets from current pool-theme
+  regions (#12).
+- Changed. Cost guard search budget, back-off for unfinished checks, daily PnL as is (#11).
+- Changed. Weekly README in five parts, refreshed every Sunday, run from its own clone (#9, #10).
+- Changed. Docker image; CI builds it and runs the tests inside.
+- Changed. The daily-run retry test pins the time left before the quota reset; it failed when
+  run in the 20 minutes before 21:00 Pacific.
+- Open. Scheduled runs: 3 of 7 days simulated nothing (11-28, 11-29 face check never done;
+  12-01 two batches lost, 10 failed). 12-02 stopped at the $5 daily LLM cap.
+- Open. 12-03 stopped at 18:26: LLM provider balance empty (402). Needs a top-up.
+- Open. 12-04 safe stop at 15:18: a batch result did not match its request (identity mismatch).
+- Open. Cost guard: about 5,400 new hypotheses blocked at $15 spent with 0 stored alphas.
+- Open. 0 alphas reached the platform checks this week.
+
 ## 2026-12-03 (fixes)
 
 - Found. Of 4,131 simulations, 15 cleared every performance test and none reached review: 8 were
