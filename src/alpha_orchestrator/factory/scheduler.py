@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, timedelta
 from typing import Any
 
 import httpx
@@ -32,6 +33,10 @@ REFUSAL_PAUSE_S = 60.0
 # Settings the platform does not echo back in the alpha record, so they cannot be used to
 # match a result to the simulation that asked for it.
 NOT_ECHOED = frozenset({"testPeriod"})
+# A batch this old whose progress still cannot be read (the client gave up) is closed as lost
+# instead of pausing the run. 2026-12-10: one batch started at 20:43 the night before kept
+# failing; the daily run retried it every 5 minutes for 2 hours and ran no simulations.
+STUCK_BATCH_AGE = timedelta(hours=6)
 PERIOD_KEYS = ("sharpe", "fitness", "turnover", "returns", "margin", "drawdown")
 
 
@@ -194,7 +199,15 @@ class Simulator:
                 if deadline is not None and self.clock() >= deadline:
                     stats.stopped_because = "deadline"
                     return stats
-                done, failed = self._poll(batch_id)
+                try:
+                    done, failed = self._poll(batch_id)
+                except RateLimited as exc:
+                    if not self._stuck(batch_id):
+                        raise
+                    self.ledger.log("batch_poll_gave_up", batch=batch_id, reason=str(exc)[:300])
+                    done, failed = 0, self._close_lost(
+                        batch_id, self._members(batch_id), "result lost: progress kept failing"
+                    )
                 stats.completed += done
                 stats.failed += failed
             self.sleep(self.poll_interval)
@@ -299,13 +312,34 @@ class Simulator:
             row.status = "UNKNOWN"
         self.ledger.log("batch_unknown", batch=batch_id)
 
-    def _close_lost(self, batch_id: str, member_ids: list[int]) -> int:
+    def _stuck(self, batch_id: str) -> bool:
+        """True when the batch was created more than STUCK_BATCH_AGE ago."""
+        with self.ledger.session() as s:
+            row = s.get(BatchORM, batch_id)
+            assert row is not None
+            created = row.created_at
+        if created.tzinfo is None:  # SQLite returns naive UTC
+            created = created.replace(tzinfo=UTC)
+        return utc_now() - created > STUCK_BATCH_AGE
+
+    def _members(self, batch_id: str) -> list[int]:
+        with self.ledger.session() as s:
+            return list(
+                s.scalars(select(SimulationORM.id).where(SimulationORM.batch_id == batch_id))
+            )
+
+    def _close_lost(
+        self,
+        batch_id: str,
+        member_ids: list[int],
+        reason: str = "result lost: progress URL expired (404)",
+    ) -> int:
         with self.ledger.session() as s:
             for mid in member_ids:
                 c = s.get(SimulationORM, mid)
                 assert c is not None
                 c.status = SimStatus.FAILED
-                c.error = "result lost: progress URL expired (404)"
+                c.error = reason
                 c.completed_at = utc_now()
             row = s.get(BatchORM, batch_id)
             assert row is not None
