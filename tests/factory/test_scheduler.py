@@ -1,8 +1,9 @@
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from alpha_orchestrator.brain.client import AmbiguousRequest
+from alpha_orchestrator.brain.client import AmbiguousRequest, RateLimited
 from alpha_orchestrator.factory.config import FactoryConfig
 from alpha_orchestrator.factory.ledger import Ledger, fingerprint
 from alpha_orchestrator.factory.models import (
@@ -13,11 +14,13 @@ from alpha_orchestrator.factory.models import (
     SimulationORM,
 )
 from alpha_orchestrator.factory.scheduler import (
+    STUCK_BATCH_AGE,
     Simulator,
     metrics_from_alpha,
     rejected_children,
     same_request,
 )
+from alpha_orchestrator.factory.util import utc_now
 from tests.factory.platform import FakeAPI
 
 SETTINGS = {"region": "R1", "delay": 1, "universe": "U", "decay": 0, "testPeriod": "P2Y"}
@@ -147,3 +150,44 @@ def test_repeated_alpha_in_batch_fails_one_request_and_keeps_running() -> None:
         assert [r.status for r in rows if r] == [SimStatus.DONE, SimStatus.DONE, SimStatus.FAILED]
         assert rows[2] is not None and "for another request too" in (rows[2].error or "")
         assert s.get(BatchORM, rows[0].batch_id).status == "DONE"  # type: ignore[union-attr]
+
+
+def _stuck_batch(ledger: Ledger, age: timedelta) -> tuple[str, list[int]]:
+    ids = _queue(ledger, ["a", "b"])
+    with ledger.session() as s:
+        b = BatchORM(region="R1", delay=1, size=2, location="L/x1", created_at=utc_now() - age)
+        s.add(b)
+        s.flush()
+        for i in ids:
+            c = s.get(SimulationORM, i)
+            assert c is not None
+            c.status, c.batch_id = SimStatus.RUNNING, b.id
+        return b.id, ids
+
+
+def _failing_poll(location: str) -> Any:
+    raise RateLimited(f"GET {location} gave up after 8 attempts")
+
+
+def test_old_batch_that_keeps_failing_is_closed_lost() -> None:
+    sim, ledger, api = _sim()
+    batch_id, ids = _stuck_batch(ledger, STUCK_BATCH_AGE + timedelta(hours=1))
+    api.poll = _failing_poll  # type: ignore[method-assign]
+    stats = sim.run(0)
+    assert stats.failed == 2
+    with ledger.session() as s:
+        row = s.get(BatchORM, batch_id)
+        assert row is not None and row.status == "DONE"
+        for i in ids:
+            c = s.get(SimulationORM, i)
+            assert c is not None and c.status == SimStatus.FAILED
+            assert c.error == "result lost: progress kept failing"
+    assert ledger.events("batch_poll_gave_up")
+
+
+def test_recent_batch_that_fails_still_pauses_the_run() -> None:
+    sim, ledger, api = _sim()
+    _stuck_batch(ledger, timedelta(hours=1))
+    api.poll = _failing_poll  # type: ignore[method-assign]
+    with pytest.raises(RateLimited):
+        sim.run(0)

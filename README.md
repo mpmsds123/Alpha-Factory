@@ -102,7 +102,8 @@ you:     review approve                     the only path that submits
   file named `PAUSE_SUBMIT` in the memory folder turns auto off without an edit.
 * **Schedule.** `alpha-factory daily` runs until the slots are filled, restarts after a
   pause (5 minutes, at most 12 runs), and stops with a desktop notification when the
-  platform asks for a face check, the one step left to a human.
+  platform asks for a face check, the one step left to a human. A batch more than 6 hours old
+  whose progress still cannot be read is closed as lost instead of pausing the run.
 
 Prior art this borrows from: R&D-Agent(Q) (hypothesis → experiment → feedback that
 separates the idea from its implementation), AlphaAgent (originality against existing

@@ -7,6 +7,15 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-10
+
+- Found. The daily run ran 0 simulations: a batch started at 20:43 the night before kept
+  failing to read, and the run paused and retried it every 5 minutes for 2 hours until it
+  stopped. The same happened to a batch on 2026-12-08.
+- Changed. A batch more than 6 hours old whose progress still fails after the client's
+  retries is closed as lost (its simulations marked failed) and the run continues; a
+  newer batch still pauses the run as before.
+
 ## 2026-12-04 (weekly)
 
 - Ran. 2026-11-28 to 2026-12-04: 804 hypotheses, 3,637 expressions proposed (2,539 passed local
