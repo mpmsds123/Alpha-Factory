@@ -114,11 +114,52 @@ def test_unfinished_checks_back_off_then_give_up() -> None:
     assert len(asked) == 5  # at 0, 10, 20, 30 and 46 minutes, not 30 times
     since, nxt = gates.waiting(_get(ledger, sid).gate_note) or (None, None)
     assert since == t0 and nxt == t0 + timedelta(minutes=69)  # 46 + 46 / 2
-    gates.evaluate(api, ledger, CFG, now=t0 + timedelta(days=3, minutes=1))  # type: ignore[arg-type]
+    day3 = t0 + timedelta(days=3, minutes=1)
+    gates.evaluate(api, ledger, CFG, now=day3)  # type: ignore[arg-type]
     sim = _get(ledger, sid)
-    assert sim.checks_pass is False and sim.gate_note.startswith("platform never finished")
+    assert sim.checks_pass is None  # no longer dropped after 3 days: asked once a day
+    assert gates.waiting(sim.gate_note) == (t0, day3 + timedelta(days=1))
+    gates.evaluate(api, ledger, CFG, now=t0 + timedelta(days=30, minutes=2))  # type: ignore[arg-type]
+    sim = _get(ledger, sid)
+    assert sim.checks_pass is False and sim.gate_note.startswith("platform unfinished after 30")
+    gates.evaluate(api, ledger, CFG, now=t0 + timedelta(days=40))  # type: ignore[arg-type]
+    assert _get(ledger, sid).checks_pass is False  # not reopened again
     assert gates.wait_note(t0, t0 + timedelta(days=2), "x").endswith(": x")
     assert gates.waiting("stored") is None
+
+
+HARD_FAIL_WAITING = [
+    {"name": "LOW_SHARPE", "result": "PASS"},
+    {"name": "LOW_ROBUST_UNIVERSE_RETURNS", "result": "FAIL"},
+    {"name": "SELF_CORRELATION", "result": "PENDING"},
+    {"name": "POWER_POOL_CORRELATION", "result": "PENDING"},
+]
+
+
+def test_a_failed_pool_test_decides_without_waiting_for_the_pool_correlation() -> None:
+    from alpha_orchestrator.factory import pool
+
+    assert pool.verdict(HARD_FAIL_WAITING) == (False, "LOW_ROBUST_UNIVERSE_RETURNS")
+    no_pool_test = [c for c in HARD_FAIL_WAITING if c["name"] != "POWER_POOL_CORRELATION"]
+    assert pool.verdict(no_pool_test) == (False, "LOW_ROBUST_UNIVERSE_RETURNS")
+
+
+def test_alphas_dropped_by_the_old_rule_are_checked_again() -> None:
+    ledger = Ledger("sqlite://")
+    api = FakeAPI()
+    sid = _add(ledger, 0, oos_pass=True, train_pass=True)
+    with ledger.session() as s:
+        sim = s.get(SimulationORM, sid)
+        assert sim is not None
+        sim.checks_pass = False
+        sim.gate_note = "platform never finished: pool correlation not computed yet"
+    api.checks["A0"] = HARD_FAIL_WAITING
+    assert gates.evaluate(api, ledger, CFG) == []  # type: ignore[arg-type]
+    sim = _get(ledger, sid)
+    assert sim.checks_pass is False and "LOW_ROBUST_UNIVERSE_RETURNS" in sim.gate_note
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, sim.hypothesis_id)
+        assert h is not None and h.state["platform_failure"]["checks"]  # fed to the retry
 
 
 def test_approve_is_the_only_submit_path() -> None:

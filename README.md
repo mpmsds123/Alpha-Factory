@@ -79,7 +79,11 @@ you:     review approve                     the only path that submits
   The pool slot is filled first each day. A pool alpha is judged by the pool's own tests
   (pool correlation, a current pool theme, a written Idea / Rationale description), not
   by the regular production correlation, which it is allowed to fail. Its dataset comes
-  from a region with a current pool theme, read from the newest platform check.
+  from a region with a current pool theme, read from the platform checks of the last 7 days;
+  when no dataset is left there, the pool slot waits instead of opening another region.
+  A pool alpha that fails a test the pool route needs (sub-universe, robust universe,
+  weight) is rejected at once; an unfinished check is asked again, daily after 3 days,
+  for up to 30 days.
   After that, each new hypothesis works for the emptiest slot; the slot sets its expression limits.
   When the day's 4 are stored, nothing new opens.
 * **Fix table.** A failing round is not diagnosed freely: its numbers map to one fix
@@ -115,6 +119,7 @@ each hypothesis its own island).
 
 | Date | Change | Reason |
 |---|---|---|
+| 2026-12-12 | Pool alphas failing a pool-route test are rejected at once; unfinished checks re-asked daily up to 30 days; pool slot and its retries stay in the current pool-theme regions | 53 alphas were dropped after 3 days waiting for a pool correlation the platform never computes once another test fails; 17 pool alphas failed the theme test outside the theme region |
 | 2026-12-03 | Local self-correlation line back to 0.60; pool-slot datasets from the current pool-theme regions | 5 alphas that cleared every performance test were dropped at 0.40; every pool-route alpha failed for its region |
 | 2026-11-27 | Single-dataset slots only; local self-correlation line 0.40 (#8) | Mixing datasets loses the single-dataset route and is paid at the lowest multiplier; new alphas must add to the submitted ones |
 | 2026-11-26 | Pool-slot alphas judged by the pool route; warnings no longer block (#7) | All of the first alphas through the held-out gate were rejected on the regular route's correlation test, and every warning was counted as a failure |

@@ -223,7 +223,11 @@ class Factory:
                     regions = sampler.current_theme_regions(s)
             pick = self._pick(regions) if regions else None
             if pick is None and regions:
+                # Outside a current theme a pool-slot alpha fails the pool route (2026-12-12:
+                # 17 such failures); the slot waits instead of opening another region.
                 self.ledger.log("theme_regions_empty", regions=sorted(regions))
+                skip.add(slot.name)
+                continue
             if pick is None:
                 pick = self._pick()
             if pick is None:
@@ -1053,6 +1057,8 @@ class Factory:
                 and not h.state.get("retried")
                 and not h.state.get("retry_of")
             ]
+        with self.ledger.session() as s:
+            themes = sampler.current_theme_regions(s)
         n = 0
         for hid in todo:
             if self._open_count() >= self.config.budget.active_hypotheses:
@@ -1060,6 +1066,14 @@ class Factory:
             with self.ledger.session() as s:
                 old = s.get(HypothesisORM, hid)
                 assert old is not None
+                if (
+                    themes
+                    and not self.config.slots.get(slots.slot_of(old)).outside_pool
+                    and old.region not in themes
+                ):  # a pool-slot retry outside the current themes would fail the theme test
+                    old.state = {**old.state, "retried": "skipped: region off the pool theme"}
+                    self.ledger.log("platform_retry_skipped", hypothesis=hid, region=old.region)
+                    continue
                 failure = old.state["platform_failure"]
                 fix = fixes.for_platform(list(failure.get("checks") or []))
                 new = HypothesisORM(
