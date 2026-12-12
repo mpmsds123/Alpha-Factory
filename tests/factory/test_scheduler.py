@@ -191,3 +191,29 @@ def test_recent_batch_that_fails_still_pauses_the_run() -> None:
     api.poll = _failing_poll  # type: ignore[method-assign]
     with pytest.raises(RateLimited):
         sim.run(0)
+
+
+def test_same_request_loose_accepts_unversioned_field_names() -> None:
+    row = SimulationORM(expression="rank(pv47_v21_for_x)", settings={"decay": 0})
+    assert not same_request("rank(pv47_for_x)", {"decay": 0}, row)
+    assert same_request("rank(pv47_for_x)", {"decay": 0}, row, loose=True)
+    assert not same_request("rank(pv47_for_y)", {"decay": 0}, row, loose=True)
+
+
+def test_platform_renamed_fields_still_match_and_run_continues() -> None:
+    """12-11: the platform echoed pv47_v21_for_x as pv47_for_x; no safe stop."""
+    sim, ledger, api = _sim()
+    ids = _queue(ledger, ["rank(pv47_v21_for_x)", "ts_zscore(pv47_v21_for_x, 21)"])
+    poll = api.poll
+
+    def poll_renamed(location: str):  # type: ignore[no-untyped-def]
+        progress = poll(location)
+        for alpha in api.alphas.values():
+            alpha["regular"]["code"] = alpha["regular"]["code"].replace("_v21", "")
+        return progress
+
+    api.poll = poll_renamed  # type: ignore[method-assign]
+    stats = sim.run(100)
+    assert (stats.completed, stats.failed, stats.stopped_because) == (2, 0, "queue empty")
+    with ledger.session() as s:
+        assert all(s.get(SimulationORM, i).status == SimStatus.DONE for i in ids)  # type: ignore[union-attr]
