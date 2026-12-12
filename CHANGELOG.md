@@ -7,6 +7,24 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-11 (weekly)
+
+- Ran. 2026-12-05 to 2026-12-11: 788 hypotheses, 4,175 expressions proposed (1,763 passed local
+  checks), 1,670 simulations, LLM cost $12.63.
+- Found. Round-1 gate cleared by 112 hypotheses; train gate 32, test-period gate 32, platform
+  checks 1; 0 stored for review.
+- Changed. A batch more than 6 hours old that keeps failing is closed as lost and the run
+  continues (#14); it closed one such batch at the start of the 12-11 run.
+- Changed. A repeated alpha in one batch fails that request instead of stopping the run (#13).
+- Changed. Weekly README refreshed 2026-12-06.
+- Open. Scheduled runs: 2 of 7 days simulated nothing (12-08, 12-10: a stuck batch paused the
+  run for 2 hours); 12-06 ran only 3 simulations. 12-05 stopped at the $5 daily LLM cap.
+- Open. 12-11 safe stop at 16:43: a batch result did not match its request (identity mismatch),
+  the second time in two weeks (12-04).
+- Open. Cost guard: new hypotheses blocked since 12-09 ($15.01 spent for 0 stored alphas in
+  7 days); about 23,300 blocked openings this week.
+- Open. 1 alpha stored on 12-05; its submission failed the same evening. 0 stored at week end.
+
 ## 2026-12-10
 
 - Found. The daily run ran 0 simulations: a batch started at 20:43 the night before kept

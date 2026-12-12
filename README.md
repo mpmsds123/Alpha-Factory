@@ -9,7 +9,7 @@ submission automatic.
 ## 1. Version and run logic
 
 <!-- version:start -->
-Version 0.5.0, last code change 6cbfb5d (2026-12-04). Updated 2026-12-06.
+Version 0.5.0, last code change 5a2cb73 (2026-12-10). Updated 2026-12-11.
 <!-- version:end -->
 
 One run, from start to finish:
@@ -131,6 +131,7 @@ platform's own checks; an alpha that clears all of them is stored for review.
 <!-- performance:start -->
 | Week (Mon–Sun) | Backtests | Held-out passes | Passing alphas | Factory submissions | Account submissions | Portfolio Sharpe |
 |---|---:|---:|---:|---:|---:|---:|
+| 2026-12-07 to 2026-12-11 (so far) | 1,524 | 30 | 0 | 0 | 0 | 7.15 |
 | 2026-11-30 to 2026-12-06 | 1,922 | 15 | 1 | 0 | 1 | 7.15 |
 | 2026-11-23 to 2026-11-29 | 912 | 43 | 0 | 0 | 3 | 7.15 |
 | 2026-11-16 to 2026-11-22 | 571 | 0 | 0 | 0 | 0 | 6.86 |
@@ -138,21 +139,21 @@ platform's own checks; an alpha that clears all of them is stored for review.
 
 Portfolio Sharpe: equal-weight sum of the daily PnL of every alpha the account had submitted by the end of that week (78 now), last 4 simulated years. It is in-sample, and includes alphas from the sibling scanner.
 
-Updated 2026-12-06 from the run database. This week: 2026-11-30 to 2026-12-06 (quota days, Pacific). All time: since 2026-11-13.
+Updated 2026-12-11 from the run database. This week: 2026-12-05 to 2026-12-11 (quota days, Pacific). All time: since 2026-11-13.
 
 | Stage | This week | Prior week | All time |
 |---|---:|---:|---:|
-| Hypotheses opened | 955 | 355 | 1,830 |
-| Expressions proposed | 4,753 | 1,675 | 8,935 |
-| Expressions passing local checks | 2,090 | 931 | 4,317 |
-| Simulations completed | 1,922 | 912 | 4,086 |
-| Round-1 gate cleared (hypotheses) | 77 | 74 | 156 |
-| Train gate passed | 25 | 63 | 88 |
-| Test-period gate passed | 15 | 43 | 58 |
+| Hypotheses opened | 788 | 804 | 2,275 |
+| Expressions proposed | 4,175 | 3,637 | 11,106 |
+| Expressions passing local checks | 1,763 | 2,539 | 5,935 |
+| Simulations completed | 1,670 | 2,351 | 5,610 |
+| Round-1 gate cleared (hypotheses) | 112 | 109 | 262 |
+| Train gate passed | 32 | 56 | 118 |
+| Test-period gate passed | 32 | 32 | 88 |
 | Platform checks passed | 1 | 0 | 1 |
 | Stored for review | 0 | 0 | 0 |
-| Share of expressions passing local checks | 44.0% | 55.6% | 48.3% |
-| LLM cost (USD) | 15.57 | 5.01 | 26.47 |
+| Share of expressions passing local checks | 42.2% | 69.8% | 53.4% |
+| LLM cost (USD) | 12.63 | 12.80 | 34.08 |
 | LLM cost per simulation (USD) | 0.008 | 0.005 | 0.006 |
 <!-- performance:end -->
 
@@ -164,11 +165,10 @@ log shows no occurrence after the fix. The list is `weekly_issues.yaml`.
 <!-- issues:start -->
 | Issue | Found | Seen this week | Status |
 |---|---|---:|---|
-| The dollars-per-passing-alpha guard stops all new hypotheses (nothing stored yet, so it stays shut until the spend leaves the 7-day window) | 2026-11-28 | 18,792 blocked attempts | back after the 2026-11-30 fix: 18,792 blocked attempts since |
-| Deferred platform checks are re-sent about every 2 seconds, which uses most of the account's hourly request allowance | 2026-11-28 | 335 deferred checks | back after the 2026-11-30 fix: 145 deferred checks since |
-| Local self-correlation differences PnL that is already daily, so the 0.40 line is measured on the wrong series | 2026-11-29 | – | fixed 2026-11-30 (#11) |
-| Runs that ended without a single simulation | 2026-11-27 | 2 runs | open |
-| LLM provider refused or returned an empty answer | 2026-11-21 | 1 runs stopped | back after the 2026-11-27 fix: 1 runs stopped since |
+| The dollars-per-passing-alpha guard stops all new hypotheses (nothing stored yet, so it stays shut until the spend leaves the 7-day window) | 2026-11-28 | 23,340 blocked attempts | back after the 2026-11-30 fix: 27,560 blocked attempts since |
+| Deferred platform checks are re-sent about every 2 seconds, which uses most of the account's hourly request allowance | 2026-11-28 | 278 deferred checks | back after the 2026-11-30 fix: 367 deferred checks since |
+| Runs that ended without a single simulation | 2026-11-27 | 0 runs | open |
+| LLM provider refused or returned an empty answer | 2026-11-21 | 0 runs stopped | back after the 2026-11-27 fix: 1 runs stopped since |
 <!-- issues:end -->
 
 ## 5. Direction
