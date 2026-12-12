@@ -85,9 +85,21 @@ def metrics_from_alpha(alpha: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def same_request(code: str, actual: dict[str, Any], sim: SimulationORM) -> bool:
-    """Does an alpha record answer this simulation (same text and echoed settings)?"""
-    if re.sub(r"\s+", "", code) != re.sub(r"\s+", "", sim.expression):
+def _versionless(code: str) -> str:
+    """The platform stores some fields under their unversioned name
+    (pv47_v21_for_x comes back as pv47_for_x)."""
+    return re.sub(r"_v\d+(?=_|\b)", "", code)
+
+
+def same_request(
+    code: str, actual: dict[str, Any], sim: SimulationORM, *, loose: bool = False
+) -> bool:
+    """Does an alpha record answer this simulation (same text and echoed settings)?
+    `loose` also accepts the platform's unversioned field names."""
+    mine, theirs = re.sub(r"\s+", "", sim.expression), re.sub(r"\s+", "", code)
+    if loose:
+        mine, theirs = _versionless(mine), _versionless(theirs)
+    if mine != theirs:
         return False
     return all(actual.get(k) == v for k, v in sim.settings.items() if k not in NOT_ECHOED)
 
@@ -394,9 +406,11 @@ class Simulator:
             alpha = self.api.alpha(alpha_id)
             code = (alpha.get("regular") or {}).get("code")
             actual = alpha.get("settings") or {}
-            matches = [
-                m.id for m in members if isinstance(code, str) and same_request(code, actual, m)
-            ]
+            matches: list[int] = []
+            if isinstance(code, str):
+                matches = [m.id for m in members if same_request(code, actual, m)] or [
+                    m.id for m in members if same_request(code, actual, m, loose=True)
+                ]
             self.ledger.log(
                 "batch_result_observed",
                 batch=batch_id,
