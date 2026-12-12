@@ -194,6 +194,15 @@ def test_current_theme_regions() -> None:
                 completed_at=now - timedelta(days=30),
             )
         )
+        for i in range(60):  # newer checks without a theme no longer hide it
+            s.add(
+                SimulationORM(
+                    **base,
+                    fingerprint=f"n{i}",
+                    submission_check=[{"name": "LOW_SHARPE", "result": "PASS"}],
+                    completed_at=now + timedelta(minutes=1),
+                )
+            )
         s.flush()
         assert sampler.current_theme_regions(s, now) == {"R9"}
         assert sampler.current_theme_regions(s, now + timedelta(days=8)) == set()

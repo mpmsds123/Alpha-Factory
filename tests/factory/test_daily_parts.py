@@ -443,3 +443,66 @@ def test_multi_dataset_slot_gets_and_must_use_a_second_dataset() -> None:
         assert e is not None and "needs a field from the second dataset" in e.rejection
     assert "second_dataset_candidates" in seen[0]["input"]
     assert isinstance(loop.Factory, type)
+
+
+def _theme_seen(ledger: Ledger, region: str) -> None:
+    """A recent platform check that names a pool theme of `region`."""
+    with ledger.session() as s:
+        h = HypothesisORM(region=region, dataset_id="t", claim="c")
+        s.add(h)
+        s.flush()
+        e = ExpressionORM(hypothesis_id=h.id, expression="t")
+        s.add(e)
+        s.flush()
+        theme = {"name": f"{region}/D1 Power Pool Dec", "result": "WARNING"}
+        s.add(
+            SimulationORM(
+                expression_id=e.id,
+                hypothesis_id=h.id,
+                region=region,
+                delay=1,
+                settings={},
+                fingerprint=f"theme-{region}",
+                status=SimStatus.DONE,
+                completed_at=datetime.now(UTC),
+                submission_check=[{"name": "MATCHES_THEMES", "themes": [theme]}],
+            )
+        )
+
+
+def test_pool_slot_waits_when_no_dataset_is_in_a_theme_region() -> None:
+    answers = {"hypothesis": [HYP], "expression": [lambda r: _expr(f"order({_field(r)})")]}
+    factory, ledger, _, _ = _factory(answers, lambda e, st: LOW)
+    _theme_seen(ledger, "R9")  # the catalog has no R9 dataset
+    hid = factory.open_new()
+    with ledger.session() as s:
+        slots_opened = [slots.slot_of(h) for h in s.scalars(select(HypothesisORM))]
+    assert "pool" not in slots_opened[1:]  # the first row is the theme fixture
+    assert hid is None or slots_opened[-1] != "pool"
+    assert any(e.get("regions") == ["R9"] for e in ledger.events("theme_regions_empty"))
+
+
+def test_pool_retry_outside_the_theme_regions_is_skipped() -> None:
+    factory, ledger, _, _ = _factory({}, lambda e, st: LOW)
+    _theme_seen(ledger, "R9")
+    with ledger.session() as s:
+        old = HypothesisORM(
+            region="R1",
+            dataset_id="d1",
+            claim=HYP["claim"],
+            status=HStatus.CLOSED,
+            state={"slot": "pool", "platform_failure": {"checks": ["LOW_ROBUST_UNIVERSE"]}},
+        )
+        s.add(old)
+        s.flush()
+        old_id = old.id
+    assert factory.retry_platform_failures() == 0
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, old_id)
+        assert h is not None and str(h.state["retried"]).startswith("skipped")
+
+
+def test_fix_table_covers_robust_universe_japan_and_coverage() -> None:
+    assert "liquid" in fixes.for_platform(["LOW_ROBUST_UNIVERSE_RETURNS"]).instruction
+    assert "country" in fixes.for_platform(["LOW_ASI_JPN_SHARPE"]).instruction
+    assert "backfill" in fixes.for_platform(["LOW_COVERAGE"]).instruction

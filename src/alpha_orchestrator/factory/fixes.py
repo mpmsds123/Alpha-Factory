@@ -111,6 +111,25 @@ PLATFORM_FIXES: tuple[tuple[str, str, str], ...] = (
         "slower version that large, liquid stocks can follow",
     ),
     (
+        "ROBUST_UNIVERSE",
+        "operator",
+        "the signal weakens in the platform's robust universe of liquid stocks: rank or "
+        "group-normalize it within size groups and use a slower version, so liquid stocks "
+        "carry it too",
+    ),
+    (
+        "ASI_JPN",
+        "operator",
+        "the signal fails in Japan: make it relative within each country (group_rank or "
+        "group_neutralize by country) so Japan is not ranked against the rest of Asia",
+    ),
+    (
+        "COVERAGE",
+        "operator",
+        "too few stocks get a value: back-fill missing values (ts_backfill) or use a field "
+        "with wider coverage",
+    ),
+    (
         "LADDER",
         "rewrite",
         "recent years are weak: add a complementary field from a second dataset so the "

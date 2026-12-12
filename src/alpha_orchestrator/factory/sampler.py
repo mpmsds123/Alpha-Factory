@@ -168,24 +168,23 @@ def choose_dataset(
 
 
 def current_theme_regions(s: Session, now: datetime | None = None) -> set[str]:
-    """Regions the pool route accepts now, read from the newest platform check of the last
-    THEME_DAYS days; empty when unknown. On 2026-12-03 all 9 pool-slot alphas that reached
-    the pool route failed it for their region (Global, Europe) while the only pool theme
-    was for another region."""
+    """Regions the pool route accepts now: every region of a pool theme named in a platform
+    check of the last THEME_DAYS days; empty when unknown. On 2026-12-03 all 9 pool-slot
+    alphas that reached the pool route failed it for their region (Global, Europe) while the
+    only pool theme was for another region. Until 2026-12-12 only the newest 50 checks were
+    read; most checks list no theme, so the set was often empty and the pool slot opened
+    hypotheses in every region again (17 theme failures since 11-26)."""
     since = (now or utc_now()) - timedelta(days=THEME_DAYS)
     rows = s.scalars(
-        select(SimulationORM.submission_check)
-        .where(
+        select(SimulationORM.submission_check).where(
             SimulationORM.submission_check.is_not(None),
             SimulationORM.completed_at >= since,
         )
-        .order_by(SimulationORM.completed_at.desc())
-        .limit(50)
     )
+    regions: set[str] = set()
     for checks in rows:
-        if any(c.get("name") == pool.THEMES for c in checks or []):
-            return pool.theme_regions(checks)
-    return set()
+        regions |= pool.theme_regions(checks or [])
+    return regions
 
 
 def eligible(f: CatalogORM, config: FactoryConfig) -> bool:

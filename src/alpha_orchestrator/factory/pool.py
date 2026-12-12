@@ -5,6 +5,9 @@ tests, as long as the pool's own tests pass. Ported from the template scanner, w
 used these rules on several hundred passes:
 
 * The pool correlation must PASS, and no test outside the regular-only set may FAIL.
+  Such a failure decides the verdict at once: the platform does not compute the pool
+  correlation of an alpha that already fails one (2026-12-12: 69 of 69 alphas left
+  "pool correlation not computed yet" for days each had one, e.g. LOW_ROBUST_UNIVERSE_*).
 * If a regular-only test fails or is still computing, the alpha is a *pure* pool alpha: it
   counts against the account's daily pool quota and must match a current pool theme
   (theme check PASS; WARNING means off-theme, seen 2026-11-21).
@@ -72,16 +75,18 @@ def verdict(checks: list[dict[str, Any]]) -> tuple[bool | None, str]:
     """(True, kind) when the pool route accepts the alpha, (False, why) when it does not,
     (None, why) while the platform is still computing what decides it."""
     pending = any(c.get("result") == "PENDING" for c in checks)
-    pool = [c for c in checks if c.get("name") == POOL_CORRELATION]
-    if not pool:
-        return (None, "pool correlation not computed yet") if pending else (False, "no pool test")
-    if pool[0].get("result") == "PENDING":
-        return None, "pool correlation not computed yet"
     hard = [
         str(c.get("name"))
         for c in checks
         if c.get("result") == "FAIL" and c.get("name") not in REGULAR_ONLY
     ]
+    pool = [c for c in checks if c.get("name") == POOL_CORRELATION]
+    if hard and (not pool or pool[0].get("result") == "PENDING"):
+        return False, ", ".join(hard)  # no pool correlation is ever computed for it
+    if not pool:
+        return (None, "pool correlation not computed yet") if pending else (False, "no pool test")
+    if pool[0].get("result") == "PENDING":
+        return None, "pool correlation not computed yet"
     tests = REGULAR_ONLY - NOT_A_TEST
     regular_failed = [c for c in checks if c.get("result") == "FAIL" and c.get("name") in tests]
     regular_waiting = [c for c in checks if c.get("result") == "PENDING" and c.get("name") in tests]

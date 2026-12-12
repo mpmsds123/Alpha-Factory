@@ -7,6 +7,22 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-12
+
+- Found. 11-26 to 12-11: 88 test-period passes, 1 passed the platform checks. 53 were dropped
+  after 3 days of "pool correlation not computed yet" and 16 were still waiting; all 69 already
+  fail a test the pool route needs (robust universe 41, Japan Sharpe 44, sub-universe 23,
+  concentrated weight 18), and the platform does not compute the pool correlation then.
+  17 pool alphas failed the theme test: GLB, EUR, USA, DEU, while the only pool theme is ASI.
+- Changed. A pool-route test failure decides the verdict at once. Unfinished checks are asked
+  daily after 3 days and dropped after 30; the 53 old drops are checked once more, and their
+  failures go to the one platform retry.
+- Changed. Theme regions are read from every check of the last 7 days, not the newest 50
+  (most list no theme, so the set was often empty and the pool slot opened every region).
+  With no dataset left in a theme region the pool slot waits; pool retries outside the theme
+  regions are skipped.
+- Changed. Fix table: robust universe, Japan Sharpe and coverage failures.
+
 ## 2026-12-11 (weekly)
 
 - Ran. 2026-12-05 to 2026-12-11: 788 hypotheses, 4,175 expressions proposed (1,763 passed local

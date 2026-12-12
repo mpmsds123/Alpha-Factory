@@ -15,7 +15,9 @@ fields on the crowded list (regular route only: the pool route ignores that test
 
 When the platform has not finished a check (or its check quota is spent), the alpha waits:
 it is asked again after 10 minutes, then after half its waiting time so far (at most 4
-hours), and after 3 days of "not computed yet" it is dropped. The wait is kept in gate_note.
+hours); after 3 days it is asked once a day, and after 30 days it is dropped. The wait is
+kept in gate_note. Alphas the old rule dropped after 3 days ("platform never finished")
+are asked once more (2026-12-12).
 """
 
 import math
@@ -42,7 +44,10 @@ from alpha_orchestrator.factory.models import (
 CORRELATION_CHECKS = ("SELF_CORRELATION", "PROD_CORRELATION")
 RECHECK_MIN = timedelta(minutes=10)
 RECHECK_MAX = timedelta(hours=4)
-GIVE_UP = timedelta(days=3)
+SLOW_AFTER = timedelta(days=3)  # from then on, once a day
+RECHECK_SLOW = timedelta(days=1)
+GIVE_UP = timedelta(days=30)
+OLD_DROP = "platform never finished: "  # the 3-day drop before 2026-12-12
 _WAIT = re.compile(r"^waiting since (\S+), next (\S+): ")
 
 
@@ -56,8 +61,32 @@ def waiting(note: str) -> tuple[datetime, datetime] | None:
 
 def wait_note(since: datetime, now: datetime, reason: str) -> str:
     """The gate_note of an alpha whose checks are not done: when to ask again."""
-    step = min(RECHECK_MAX, max(RECHECK_MIN, (now - since) / 2))
+    if now - since >= SLOW_AFTER:
+        step = RECHECK_SLOW
+    else:
+        step = min(RECHECK_MAX, max(RECHECK_MIN, (now - since) / 2))
     return f"waiting since {since.isoformat()}, next {(now + step).isoformat()}: {reason}"
+
+
+def reopen_dropped(ledger: Ledger) -> int:
+    """Put the alphas the old 3-day rule dropped back in line for one more platform check.
+    Most fail a test that decides the pool route at once (pool.verdict); the rest wait
+    under the current rule. Return how many were reopened."""
+    n = 0
+    with ledger.session() as s:
+        for sim in s.scalars(
+            select(SimulationORM).where(
+                SimulationORM.checks_pass.is_(False),
+                SimulationORM.review == Review.NONE,
+                SimulationORM.gate_note.startswith(OLD_DROP),
+            )
+        ):
+            sim.checks_pass = None
+            sim.gate_note = ""
+            n += 1
+    if n:
+        ledger.log("platform_check_reopened", count=n)
+    return n
 
 
 def suspicious(sim: SimulationORM, search: Search) -> bool:
@@ -246,6 +275,7 @@ def evaluate(
     waiting on the platform is skipped until its next check time."""
     now = now or datetime.now(UTC)
     mark_train(ledger, config)
+    reopen_dropped(ledger)
     with ledger.session() as s:
         todo = []
         for row in s.scalars(
@@ -308,7 +338,7 @@ def evaluate(
             if ok is None:
                 if now - since >= GIVE_UP:
                     sim.checks_pass = False
-                    sim.gate_note = f"platform never finished: {route}"
+                    sim.gate_note = f"platform unfinished after {GIVE_UP.days} days: {route}"
                     ledger.log("platform_check_dropped", alpha=alpha_id, reason=route)
                     continue
                 sim.gate_note = wait_note(since, now, route)
