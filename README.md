@@ -162,6 +162,27 @@ Updated 2026-12-11 from the run database. This week: 2026-12-05 to 2026-12-11 (q
 | LLM cost per simulation (USD) | 0.008 | 0.005 | 0.006 |
 <!-- performance:end -->
 
+## LLM evaluation
+
+<!-- eval:start -->
+| Step | Model | n | Valid first try | Valid (2 tries) | Cites memory | Expressions passing local checks | USD per 100 calls | Median seconds |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| hypothesis | logged (deepseek-v4-pro) | 200 | 100% (97–100) | 100% (98–100) | 70% (64–76) | – | 0.62 | – |
+| hypothesis | deepseek-flash | 200 | 100% (98–100) | 100% (98–100) | 98% (94–99) | – | 0.16 | 2.2 |
+| hypothesis | deepseek-v4-pro | 200 | 99% (96–100) | 100% (98–100) | 70% (63–75) | – | 0.62 | 3.8 |
+| expression | logged (deepseek-v4-pro) | 200 | 99% (96–100) | 100% (98–100) | 65% (58–71) | 58% (54–62) | 1.14 | – |
+| expression | deepseek-flash | 200 | 100% (97–100) | 100% (98–100) | 95% (91–97) | 75% (71–78) | 0.27 | 2.4 |
+| expression | deepseek-v4-pro | 200 | 98% (96–99) | 100% (97–100) | 65% (58–71) | 59% (55–63) | 1.15 | 5.0 |
+| diagnosis | logged (deepseek-flash) | 200 | 100% (98–100) | 100% (98–100) | 98% (96–99) | – | 0.14 | – |
+| diagnosis | deepseek-flash | 200 | 100% (98–100) | 100% (98–100) | 98% (95–99) | – | 0.14 | 1.7 |
+| diagnosis | deepseek-v4-pro | 200 | 100% (98–100) | 100% (98–100) | 92% (88–95) | – | 0.55 | 2.7 |
+| decision | logged (deepseek-flash) | 200 | 97% (94–99) | 100% (98–100) | 100% (98–100) | – | 0.24 | – |
+| decision | deepseek-flash | 200 | 96% (93–98) | 100% (98–100) | 94% (90–97) | – | 0.24 | 2.3 |
+| decision | deepseek-v4-pro | 200 | 96% (92–98) | 98% (95–99) | 92% (87–95) | – | 1.01 | 4.7 |
+
+200 decisions per step, drawn once (seed 0) from those made before 2026-12-14, replayed unchanged on each model. Brackets: 95% interval. Logged rows are the original answers; their *valid* is 100% by construction (only valid answers are sampled). USD at the provider's peak list price.
+<!-- eval:end -->
+
 ## 4. Issues found
 
 Still open, or found, fixed or seen this week. An issue counts as fixed only when the event

@@ -22,6 +22,21 @@ only), **Changed** (code or design), **Open** (unresolved).
   factory's state on the day. The checker never passed an expression production rejected.
 - Found. Logged answers in the sample, before any replay: expressions passing local checks
   58% (95% interval 54-62); memory cited in 70% of hypothesis and 65% of expression answers.
+- Ran. `alpha-factory eval`: 1,600 replays (4 steps x 2 models x 200), $8.30 at peak list price.
+- Found. Expression step: the smaller model's expressions pass the local checks 75% of the
+  time (449 of 600; 95% interval 71-78) against 59% for the larger model (351 of 591;
+  55-63), at 77% lower cost (0.27 vs 1.15 USD per 100 calls) and half the wall time. Paired
+  on the same 200 decisions it scored higher on 34 and lower on 1 (sign test p < 1e-8). The
+  larger model's extra failures: a list-valued field used without first reducing it to one
+  number (109 vs 27), a field entered against the hypothesis direction (21 vs 0), an
+  operator given the wrong number of inputs (10 vs 0). Both fail the pool-limit rule about
+  equally (131 vs 123): a prompt problem, not a model one.
+- Found. Hypothesis step: the smaller model cites memory in 98% of answers (70% for the
+  larger) at 74% lower cost. Diagnosis and decision steps: the larger model is no better on
+  any score and costs about 4 times as much.
+- Open. These scores measure whether an answer is well-formed and usable, not whether its
+  idea earns money. Before the models are switched, the smaller model runs the expression
+  step and its round-1 gate pass rate is compared with the larger model's.
 
 ## 2026-12-12
 
