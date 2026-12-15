@@ -218,6 +218,7 @@ alpha-factory schedule --hour 1 --write   # write the macOS launchd job for `dai
 alpha-factory review list             # alphas that passed every gate
 alpha-factory review approve <id>     # submit one (cannot be undone)
 alpha-factory weekly --write          # refresh sections 1, 3, 4 and 5 of this README
+alpha-factory eval --write            # replay 200 past LLM decisions per step on each model
 ```
 
 `alpha-factory run`, `status`, `stats`, `priors add`, `review reject` and `recover-batch`

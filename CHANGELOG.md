@@ -7,6 +7,22 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-14
+
+- Changed. New command `alpha-factory eval`: an offline evaluation of the four LLM decision
+  points. 200 past decisions per step (fixed seed, made before 2026-12-14, current prompt
+  version only) are replayed unchanged on each model and scored by the program alone: valid
+  answer on the first try, valid within the production retry, memory cited, share of
+  returned expressions passing the local checks, cost at list price, wall time. The run
+  database is opened read-only; replay calls are logged to a separate database.
+- Found. The evaluation's expression checker was compared with the production checks on all
+  10,046 logged expressions: they agree on 9,963 (99.2%). All 83 differences are expressions
+  production rejected as repeats (61 identical simulation, 22 already tried in the
+  hypothesis), checks the evaluation leaves out on purpose because they depend on the
+  factory's state on the day. The checker never passed an expression production rejected.
+- Found. Logged answers in the sample, before any replay: expressions passing local checks
+  58% (95% interval 54-62); memory cited in 70% of hypothesis and 65% of expression answers.
+
 ## 2026-12-12
 
 - Found. 11-26 to 12-11: 88 test-period passes, 1 passed the platform checks. 53 were dropped

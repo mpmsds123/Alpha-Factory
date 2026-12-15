@@ -353,6 +353,60 @@ def weekly(
     typer.echo("\n" + lines)
 
 
+@app.command("eval")
+def eval_llm(
+    steps: Annotated[
+        str, typer.Option(help="comma-separated: hypothesis,expression,diagnosis,decision")
+    ] = "hypothesis,expression,diagnosis,decision",
+    per_step: Annotated[int, typer.Option(help="past decisions replayed per step")] = 200,
+    usd_cap: Annotated[float, typer.Option(help="the whole replay stops at this spend")] = 10.0,
+    logged_only: Annotated[
+        bool, typer.Option("--logged-only", help="score the original answers only: no LLM call")
+    ] = False,
+    write: Annotated[bool, typer.Option("--write", help="put the table in README.md")] = False,
+    config: ConfigOpt = DEFAULT_CONFIG,
+) -> None:
+    """Replay a fixed sample of past LLM decisions on each model and score them with the
+    program's own checks. The run database is opened read-only; replays are logged to
+    a separate database under the reports folder."""
+    from alpha_orchestrator.factory import evaluation as ev
+
+    cfg = FactoryConfig.load(config)
+    chosen = [x.strip() for x in steps.split(",") if x.strip()]
+    unknown = sorted(set(chosen) - set(ev.STEPS))
+    if unknown:
+        typer.echo(f"Unknown step(s): {unknown}")
+        raise typer.Exit(2)
+    plan = ev.EvalPlan(
+        per_step=per_step, usd_cap=usd_cap, models=() if logged_only else ev.EvalPlan.models
+    )
+    if plan.models and not llm_key_available(cfg.llm.key_file):
+        typer.echo(f"No LLM key: set ALPHA_FACTORY_LLM_API_KEY or create {cfg.llm.key_file}")
+        raise typer.Exit(1)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir = Path(cfg.reports_dir).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    outcomes = ev.run(
+        ev.ReadOnlyDB(Path(cfg.db_path)),
+        Ledger.at(out_dir / f"eval-{stamp}.db"),
+        cfg,
+        _vocab(cfg),
+        plan,
+        chosen,
+        progress=typer.echo,
+    )
+    ev.write_csv(out_dir / f"eval-{stamp}.csv", outcomes)
+    body = ev.table(ev.summary(outcomes), plan)
+    typer.echo(body)
+    typer.echo(f"\nPer-decision scores: {(out_dir / f'eval-{stamp}.csv').resolve()}")
+    if write:
+        readme = Path(config).resolve().parent / "README.md"
+        readme.write_text(
+            ev.put_section(readme.read_text(encoding="utf-8"), body), encoding="utf-8"
+        )
+        typer.echo(f"{readme}: updated")
+
+
 @app.command()
 def status(config: ConfigOpt = DEFAULT_CONFIG) -> None:
     """Counts at a glance, and whether the cost guard would let a new hypothesis open."""
