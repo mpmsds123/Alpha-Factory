@@ -225,3 +225,85 @@ def test_warning_does_not_block_the_regular_route() -> None:
     ]
     assert gates.platform_pass(ok, 0.7)
     assert not gates.platform_pass([*ok, {"name": "X", "result": "PENDING"}], 0.7)
+
+
+# ---------- robustness run (train gate, second half) ----------
+ROBUST = {"R1": "BIG"}
+
+
+def _robust_sim(ledger: Ledger, **kw: Any) -> int:
+    sid = _add(ledger, 90, **kw)
+    with ledger.session() as s:
+        sim = s.get(SimulationORM, sid)
+        assert sim is not None
+        sim.settings = {"region": "R1", "universe": "ALLCAPS", "decay": 0}
+        sim.expression = "x"
+    return sid
+
+
+def _finish_run(ledger: Ledger, original: int, status: str, sharpe: float | None) -> int:
+    with ledger.session() as s:
+        sim = s.get(SimulationORM, original)
+        assert sim is not None
+        run_id = int(sim.gate_note.removeprefix(gates.ROBUST_PENDING))
+        run = s.get(SimulationORM, run_id)
+        assert run is not None
+        run.status, run.train_sharpe = status, sharpe
+        return run_id
+
+
+def test_numbers_passing_queue_one_robustness_run() -> None:
+    ledger = Ledger("sqlite://")
+    sid = _robust_sim(ledger)
+    assert gates.mark_train(ledger, CFG, ROBUST) == 0
+    sim = _get(ledger, sid)
+    assert not sim.train_pass and sim.gate_note.startswith(gates.ROBUST_PENDING)
+    with ledger.session() as s:
+        assert gates.robust_pending(s, sim.hypothesis_id)
+    run = _get(ledger, int(sim.gate_note.removeprefix(gates.ROBUST_PENDING)))
+    assert run.status == SimStatus.QUEUED and gates.is_robust_run(run)
+    assert run.settings == {"region": "R1", "universe": "BIG", "decay": 0}
+    assert run.expression_id == sim.expression_id and run.fingerprint != sim.fingerprint
+    # nothing changes while the run is out, and the run itself is never a candidate
+    assert gates.mark_train(ledger, CFG, ROBUST) == 0
+    assert not _get(ledger, run.id).train_pass
+
+
+def test_robustness_run_keeping_the_ratio_passes() -> None:
+    ledger = Ledger("sqlite://")
+    sid = _robust_sim(ledger)
+    gates.mark_train(ledger, CFG, ROBUST)
+    _finish_run(ledger, sid, SimStatus.DONE, 1.65)  # 1.65 >= 0.9 x 1.8 = 1.62
+    assert gates.mark_train(ledger, CFG, ROBUST) == 1
+    sim = _get(ledger, sid)
+    assert sim.train_pass and sim.gate_note == "robustness passed: 1.65 >= 1.62"
+
+
+def test_robustness_run_falling_short_fails_and_asks_for_the_robust_fix() -> None:
+    ledger = Ledger("sqlite://")
+    sid = _robust_sim(ledger)
+    gates.mark_train(ledger, CFG, ROBUST)
+    _finish_run(ledger, sid, SimStatus.DONE, 1.2)
+    assert gates.mark_train(ledger, CFG, ROBUST) == 0
+    sim = _get(ledger, sid)
+    assert not sim.train_pass and gates.robust_failed(sim)
+    assert sim.gate_note == "robustness: Sharpe 1.20 on BIG < 0.9 x 1.80"
+    with ledger.session() as s:
+        assert not gates.robust_pending(s, sim.hypothesis_id)
+
+
+def test_failed_robustness_run_or_no_robust_universe_keeps_the_old_gate() -> None:
+    ledger = Ledger("sqlite://")
+    sid = _robust_sim(ledger)
+    gates.mark_train(ledger, CFG, ROBUST)
+    _finish_run(ledger, sid, SimStatus.FAILED, None)
+    assert gates.mark_train(ledger, CFG, ROBUST) == 1
+    assert _get(ledger, sid).gate_note == "robustness run failed; not judged"
+    other = Ledger("sqlite://")
+    plain = _robust_sim(other)
+    assert gates.mark_train(other, CFG, {"R9": "BIG"}) == 1  # region without one
+    assert _get(other, plain).train_pass
+    same = Ledger("sqlite://")
+    sid2 = _robust_sim(same)
+    assert gates.mark_train(same, CFG, {"R1": "ALLCAPS"}) == 1  # already that universe
+    assert _get(same, sid2).train_pass

@@ -676,7 +676,8 @@ class Factory:
             .where(ExpressionORM.hypothesis_id == hid)
             .order_by(SimulationORM.id)
         )
-        return [(e, x) for e, x in s.execute(stmt)]
+        # robustness runs belong to the gate, not to the search
+        return [(e, x) for e, x in s.execute(stmt) if not gates.is_robust_run(x)]
 
     @staticmethod
     def _result_view(e: ExpressionORM, sim: SimulationORM) -> dict[str, Any]:
@@ -693,18 +694,25 @@ class Factory:
             "train_returns": sim.train_returns,
             "train_margin": sim.train_margin,
             "error": sim.error,
+            **(
+                {"robustness": sim.gate_note}
+                if sim.gate_note.startswith(("robustness", gates.ROBUST_FAILED))
+                else {}
+            ),
         }
 
     def step(self, hid: int) -> None:
         """All simulations of the current round are back: diagnose, apply the stopping
         rule, then decide."""
         sc = self.config.search
-        gates.mark_train(self.ledger, self.config)
+        gates.mark_train(self.ledger, self.config, self.vocab.robust_universe)
         with self.ledger.session() as s:
             h = s.get(HypothesisORM, hid)
             assert h is not None
             if h.status != HStatus.OPEN:
                 return
+            if gates.robust_pending(s, hid):
+                return  # a robustness run was just queued: decide when it is back
             rows = self._rows(s, hid)
             resume = not rows and h.round == 0 and bool(h.claim)
             if not rows and not resume:
@@ -815,7 +823,10 @@ class Factory:
             fix = None
             if parents and "mutate" in allowed:
                 tried = {e.mutation for e, _ in rows if e.mutation}
-                fix = fixes.for_train(parents[0][1], h.region, self.config.gates, tried, band)
+                top = parents[0][1]
+                fix = fixes.for_train(
+                    top, h.region, self.config.gates, tried, band, gates.robust_failed(top)
+                )
         if fix is not None and fix.decay is not None and children > 0:
             # a setting fix needs no LLM: the program makes the child itself
             if self._program_child(hid, parents[0][0].id, fix, label):

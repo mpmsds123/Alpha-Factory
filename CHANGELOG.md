@@ -7,6 +7,28 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-14 (robustness run)
+
+- Found. Since 2026-11-13: 6,128 backtests, 128 passed the train gate, 98 the test-period
+  gate, 2 the platform checks. Of the 96 lost there, the platform's robustness checks
+  failed most: robust-universe returns 47, robust-universe Sharpe 45, Japan Sharpe 45,
+  sub-universe Sharpe 27, concentrated weight 20 (an alpha can fail several). 48 of the 128
+  train-gate passes had already failed a robust-universe check when their backtest came back.
+- Found. Those checks come back with every backtest, but they are computed on the whole
+  period: the Sharpe they report equals the whole-period Sharpe in all 5,973 backtests with
+  both numbers, not the train Sharpe. Gating on them would let the test period into
+  selection. The robust-universe check passes at 90% of the alpha's own Sharpe.
+- Changed. Train gate, second half: an expression that clears the train numbers is run once
+  more with the same settings on its region's larger-company universe (private
+  vocabulary, `robust_universe`), test period still held out, and passes only when that
+  run's train Sharpe is at least 90% of its own. Regions without one keep the old gate. The
+  run is the program's, outside the hypothesis's budget; the hypothesis waits for it. A
+  shortfall makes the next round's required fix the robust-universe fix, and the shortfall
+  is shown to the decision step. One extra backtest per train-gate pass (128 in a month).
+- Open. The larger-company universe approximates the platform's robust universe, whose
+  definition is not published. Measure: test-period passes that also pass the platform
+  checks (2 of 98 before this change).
+
 ## 2026-12-14
 
 - Changed. New command `alpha-factory eval`: an offline evaluation of the four LLM decision

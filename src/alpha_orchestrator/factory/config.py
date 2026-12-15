@@ -35,6 +35,10 @@ class Gates:
     turnover_min: float = 0.01  # "Greater than 1% and less than 70%"
     turnover_max: float = 0.70
     corr_max: float = 0.7  # self- and production-correlation "Less than 0.7"
+    # The platform's robust-universe check passes when the Sharpe there is at least this
+    # share of the alpha's own Sharpe ("ratio": 0.9 in every such check in the run database,
+    # 2026-12-14). The factory applies it to the training period of a larger-company run.
+    robust_ratio: float = 0.9
 
     def sharpe_line(self, region: str) -> float:
         """The Sharpe line for a region."""

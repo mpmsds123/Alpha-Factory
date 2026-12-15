@@ -35,6 +35,7 @@ def for_train(
     gates: Gates,
     tried: set[str],
     band: tuple[float, float] = (0.0, 1.0),
+    robust_failed: bool = False,
 ) -> Fix | None:
     """The fix for the best expression of a round, from its training numbers.
     `tried` holds the change types already used on this hypothesis, so a failure that
@@ -71,6 +72,9 @@ def for_train(
             "make the signal more decisive: a nonlinear or group-relative transform of the "
             "same input, so each position earns more",
         )
+    if sharpe >= line and robust_failed:
+        # the numbers pass but the larger-company run kept too little of the Sharpe
+        return for_platform(["ROBUST_UNIVERSE"])
     # Sharpe below the line: windows first (cheapest), then operator form, then add
     # information.
     for change, instruction in (

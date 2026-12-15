@@ -372,3 +372,43 @@ def test_cost_guard_blocks_new_hypotheses() -> None:
     factory.may_open = lambda: "too expensive"
     assert factory.advance() == {"stepped": 0, "opened": 0, "guard": 1}
     assert ledger.events("open_blocked")[0]["reason"] == "too expensive"
+
+
+def test_robustness_run_holds_the_hypothesis_and_steers_the_fix(tmp_path: Any) -> None:
+    import dataclasses
+
+    from alpha_orchestrator.factory import gates
+
+    (tmp_path / "platform.yaml").write_text("robust_universe: {R1: BIG}\n")
+    cfg = FactoryConfig()
+    cfg.private_dir = str(tmp_path)
+
+    def score(e: str, st: dict[str, Any]) -> dict[str, Any]:
+        if st.get("universe") == "BIG":  # the larger-company run keeps too little
+            return {**GOOD, "sharpe": 1.0}
+        return GOOD
+
+    answers = {
+        "hypothesis": [HYP],
+        "expression": [lambda r: _expr(f"w_avg({_field(r)}, 5)")],
+        "diagnosis": [{"label": "idea_supported", "reason": "the predicted sign shows up clearly"}],
+        "decision": [{"action": "drop", "reason": "x" * 10, "lesson": "y" * 10}],
+    }
+    factory, ledger, api, seen = _factory(answers, score, cfg)
+    factory.vocab = dataclasses.replace(VOCAB, robust_universe={"R1": "BIG"})
+    hid = factory.open_new()
+    assert hid is not None
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.verdict != Verdict.PASSED
+        assert h.sims_used == 1  # the robustness run is not part of the search budget
+        sims = list(s.scalars(select(SimulationORM).where(SimulationORM.hypothesis_id == hid)))
+        runs = [x for x in sims if gates.is_robust_run(x)]
+        assert len(runs) == 1 and runs[0].settings["universe"] == "BIG"
+        original = next(x for x in sims if not gates.is_robust_run(x))
+        assert gates.robust_failed(original) and not original.train_pass
+        assert len(loop.Factory._rows(factory, s, hid)) == 1
+    decision = next(r for r in seen if r["step"] == STEP["decision"])
+    assert "robust universe" in decision["input"]["required_fix"]["instruction"]
+    assert decision["input"]["parents"][0]["robustness"].startswith("robustness: Sharpe 1.00")

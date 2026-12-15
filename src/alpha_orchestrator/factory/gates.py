@@ -1,6 +1,10 @@
 """The program's gates, in order: train -> out-of-sample -> platform checks -> review.
 
-train      official submission numbers, applied to the training period only
+train      official submission numbers, applied to the training period only; then, where
+           the region has a robust universe, the same expression is run once more on it
+           (test period still held out) and its train Sharpe must keep `robust_ratio` of
+           the original. The platform's own robustness checks cannot be used here: they
+           are computed on the whole IS, test period included.
 oos        the 2-year test period, which nothing upstream has seen
 platform   the platform's own checks on the whole IS (ladder, sub-universe, weight,
            correlation); empty, pending or failing evidence never passes. An alpha of
@@ -32,7 +36,7 @@ from sqlalchemy.orm import Session
 from alpha_orchestrator.brain.api import BrainAPI
 from alpha_orchestrator.factory import guards, notes, pool, slots
 from alpha_orchestrator.factory.config import FactoryConfig, Gates, Search
-from alpha_orchestrator.factory.ledger import Ledger
+from alpha_orchestrator.factory.ledger import Ledger, fingerprint
 from alpha_orchestrator.factory.models import (
     ExpressionORM,
     HypothesisORM,
@@ -49,6 +53,10 @@ RECHECK_SLOW = timedelta(days=1)
 GIVE_UP = timedelta(days=30)
 OLD_DROP = "platform never finished: "  # the 3-day drop before 2026-12-12
 _WAIT = re.compile(r"^waiting since (\S+), next (\S+): ")
+# The robustness run and its original point at each other through gate_note.
+ROBUST_PENDING = "robustness pending #"  # on the original, while its robustness run is out
+ROBUST_RUN = "robustness run of #"  # on the robustness run itself: never a candidate
+ROBUST_FAILED = "robustness: "  # on an original whose robustness run fell short
 
 
 def waiting(note: str) -> tuple[datetime, datetime] | None:
@@ -145,8 +153,75 @@ def quota_only(checks: list[dict[str, Any]]) -> bool:
     return len(failed) == 1 and failed[0].get("name") == "REGULAR_SUBMISSION"
 
 
-def mark_train(ledger: Ledger, config: FactoryConfig) -> int:
-    """Set train_pass on finished simulations; return how many newly passed."""
+def is_robust_run(sim: SimulationORM) -> bool:
+    """A program-made robustness run: not part of the hypothesis's search or budget."""
+    return sim.gate_note.startswith(ROBUST_RUN)
+
+
+def robust_failed(sim: SimulationORM) -> bool:
+    return sim.gate_note.startswith(ROBUST_FAILED)
+
+
+def _robust_settings(sim: SimulationORM, universe: str) -> dict[str, Any] | None:
+    settings = dict(sim.settings or {})
+    if not universe or settings.get("universe") == universe:
+        return None
+    settings["universe"] = universe
+    return settings
+
+
+def _queue_robust(s: Session, sim: SimulationORM, settings: dict[str, Any]) -> bool:
+    fp = fingerprint(sim.expression, settings)
+    if s.scalar(select(SimulationORM.id).where(SimulationORM.fingerprint == fp)):
+        return False  # the same run exists already (another hypothesis); judge without it
+    run = SimulationORM(
+        expression_id=sim.expression_id,
+        hypothesis_id=sim.hypothesis_id,
+        region=sim.region,
+        delay=sim.delay,
+        expression=sim.expression,
+        settings=settings,
+        fingerprint=fp,
+        priority=sim.priority + 1,  # its hypothesis is waiting on it
+        gate_note=f"{ROBUST_RUN}{sim.id}",
+    )
+    s.add(run)
+    s.flush()
+    sim.gate_note = f"{ROBUST_PENDING}{run.id}"
+    return True
+
+
+def _judge_robust(s: Session, sim: SimulationORM, gates: Gates) -> bool:
+    """Settle an original whose robustness run is back. True when it passed."""
+    run = s.get(SimulationORM, int(sim.gate_note[len(ROBUST_PENDING) :]))
+    if run is None or run.status not in (SimStatus.DONE, SimStatus.FAILED):
+        return False
+    own = sim.train_sharpe or 0.0
+    got = run.train_sharpe
+    if run.status == SimStatus.FAILED or got is None:
+        # no evidence either way: the original goes on as before the check existed
+        sim.gate_note, sim.train_pass = "robustness run failed; not judged", True
+        return True
+    line = gates.robust_ratio * own
+    if got >= line:
+        sim.gate_note, sim.train_pass = f"robustness passed: {got:.2f} >= {line:.2f}", True
+        return True
+    sim.gate_note = (
+        f"{ROBUST_FAILED}Sharpe {got:.2f} on {run.settings.get('universe')} "
+        f"< {gates.robust_ratio:g} x {own:.2f}"
+    )
+    return False
+
+
+def mark_train(ledger: Ledger, config: FactoryConfig, robust: dict[str, str] | None = None) -> int:
+    """Set train_pass on finished simulations; return how many newly passed. A
+    simulation that clears the numbers is first run once more on its region's robust
+    universe (`robust`, from the private vocabulary) and passes only when that run keeps
+    `robust_ratio` of its train Sharpe."""
+    if robust is None:
+        from alpha_orchestrator.factory.vocab import Vocabulary
+
+        robust = Vocabulary.load(config.private_dir).robust_universe
     n = 0
     with ledger.session() as s:
         rows = s.scalars(
@@ -157,15 +232,35 @@ def mark_train(ledger: Ledger, config: FactoryConfig) -> int:
                 SimulationORM.gate_note == "",
             )
         )
-        for sim in rows:
+        for sim in list(rows):
             if suspicious(sim, config.search):
                 sim.gate_note = "suspicious"
-            elif train_pass(sim, sim.region, config.gates):
-                sim.train_pass = True
-                n += 1
-            else:
+            elif not train_pass(sim, sim.region, config.gates):
                 sim.gate_note = "train"
+            else:
+                settings = _robust_settings(sim, robust.get(sim.region, ""))
+                if settings is None or not _queue_robust(s, sim, settings):
+                    sim.train_pass = True
+                    n += 1
+        waiting_on = s.scalars(
+            select(SimulationORM).where(SimulationORM.gate_note.startswith(ROBUST_PENDING))
+        )
+        for sim in list(waiting_on):
+            n += _judge_robust(s, sim, config.gates)
     return n
+
+
+def robust_pending(s: Session, hypothesis_id: int) -> bool:
+    """Is a simulation of this hypothesis waiting on its robustness run?"""
+    return (
+        s.scalar(
+            select(SimulationORM.id).where(
+                SimulationORM.hypothesis_id == hypothesis_id,
+                SimulationORM.gate_note.startswith(ROBUST_PENDING),
+            )
+        )
+        is not None
+    )
 
 
 def _failed_names(checks: list[dict[str, Any]], corr_max: float) -> list[str]:
