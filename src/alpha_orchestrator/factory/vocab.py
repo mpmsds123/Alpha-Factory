@@ -50,6 +50,9 @@ class Vocabulary:
     expression_language: str = ""
     # region -> universe to use when the account offers it
     preferred_universe: dict[str, str] = field(default_factory=dict)
+    # region -> the larger-company / more liquid universe used for the robustness check
+    # (gates.mark_train); a region without one keeps the train gate on its numbers alone
+    robust_universe: dict[str, str] = field(default_factory=dict)
     # region -> neutralization to start from (the first offered one otherwise)
     default_neutralization: dict[str, str] = field(default_factory=dict)
     # regions whose investability test is passed by simulating with max-trade on
@@ -93,6 +96,7 @@ class Vocabulary:
             preferred_universe={
                 str(k): str(v) for k, v in (raw.get("preferred_universe") or {}).items()
             },
+            robust_universe={str(k): str(v) for k, v in (raw.get("robust_universe") or {}).items()},
             default_neutralization={
                 str(k): str(v) for k, v in (raw.get("default_neutralization") or {}).items()
             },

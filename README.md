@@ -50,7 +50,8 @@ program: simulate                           with the last 2 years held out as a 
 LLM (c): diagnosis                          idea supported / idea failed / implementation failed
 program: stopping rule                      round-1 gate, rounds, dry rounds, budget
 LLM (d): decision                           mutate (one declared change per child), revise, drop
-program: gates                              train numbers -> test period -> platform checks
+program: gates                              train numbers -> larger-company run -> test period
+                                            -> platform checks
 you:     review approve                     the only path that submits
 ```
 
@@ -119,6 +120,7 @@ each hypothesis its own island).
 
 | Date | Change | Reason |
 |---|---|---|
+| 2026-12-14 | Train gate adds a robustness run: an expression that clears the train numbers is run once more on its region's larger-company universe (test period still held out) and must keep 90% of its train Sharpe; a shortfall sends the next round to the robustness fix | Of 98 alphas that passed the test-period gate, 96 failed the platform's robustness checks, which the factory never looked at before the end. Those checks are computed on the whole period, test years included, so they cannot gate selection without leaking the test period |
 | 2026-12-12 | Pool alphas failing a pool-route test are rejected at once; unfinished checks re-asked daily up to 30 days; pool slot and its retries stay in the current pool-theme regions | 53 alphas were dropped after 3 days waiting for a pool correlation the platform never computes once another test fails; 17 pool alphas failed the theme test outside the theme region |
 | 2026-12-03 | Local self-correlation line back to 0.60; pool-slot datasets from the current pool-theme regions | 5 alphas that cleared every performance test were dropped at 0.40; every pool-route alpha failed for its region |
 | 2026-11-27 | Single-dataset slots only; local self-correlation line 0.40 (#8) | Mixing datasets loses the single-dataset route and is paid at the lowest multiplier; new alphas must add to the submitted ones |

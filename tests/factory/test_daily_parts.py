@@ -506,3 +506,17 @@ def test_fix_table_covers_robust_universe_japan_and_coverage() -> None:
     assert "liquid" in fixes.for_platform(["LOW_ROBUST_UNIVERSE_RETURNS"]).instruction
     assert "country" in fixes.for_platform(["LOW_ASI_JPN_SHARPE"]).instruction
     assert "backfill" in fixes.for_platform(["LOW_COVERAGE"]).instruction
+
+
+def test_robust_fix_only_when_the_numbers_pass() -> None:
+    from alpha_orchestrator.factory import fixes
+    from alpha_orchestrator.factory.config import FactoryConfig
+    from alpha_orchestrator.factory.models import SimulationORM
+
+    g = FactoryConfig().gates
+    good = SimulationORM(train_sharpe=1.8, train_fitness=1.2, train_turnover=0.2, settings={})
+    fix = fixes.for_train(good, "R1", g, set(), robust_failed=True)
+    assert fix is not None and "robust universe" in fix.instruction
+    weak = SimulationORM(train_sharpe=1.2, train_fitness=0.7, train_turnover=0.2, settings={})
+    fix = fixes.for_train(weak, "R1", g, set(), robust_failed=True)
+    assert fix is not None and fix.failure == "Sharpe below the line"
