@@ -7,6 +7,37 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-14
+
+- Changed. New command `alpha-factory eval`: an offline evaluation of the four LLM decision
+  points. 200 past decisions per step (fixed seed, made before 2026-12-14, current prompt
+  version only) are replayed unchanged on each model and scored by the program alone: valid
+  answer on the first try, valid within the production retry, memory cited, share of
+  returned expressions passing the local checks, cost at list price, wall time. The run
+  database is opened read-only; replay calls are logged to a separate database.
+- Found. The evaluation's expression checker was compared with the production checks on all
+  10,046 logged expressions: they agree on 9,963 (99.2%). All 83 differences are expressions
+  production rejected as repeats (61 identical simulation, 22 already tried in the
+  hypothesis), checks the evaluation leaves out on purpose because they depend on the
+  factory's state on the day. The checker never passed an expression production rejected.
+- Found. Logged answers in the sample, before any replay: expressions passing local checks
+  58% (95% interval 54-62); memory cited in 70% of hypothesis and 65% of expression answers.
+- Ran. `alpha-factory eval`: 1,600 replays (4 steps x 2 models x 200), $8.30 at peak list price.
+- Found. Expression step: the smaller model's expressions pass the local checks 75% of the
+  time (449 of 600; 95% interval 71-78) against 59% for the larger model (351 of 591;
+  55-63), at 77% lower cost (0.27 vs 1.15 USD per 100 calls) and half the wall time. Paired
+  on the same 200 decisions it scored higher on 34 and lower on 1 (sign test p < 1e-8). The
+  larger model's extra failures: a list-valued field used without first reducing it to one
+  number (109 vs 27), a field entered against the hypothesis direction (21 vs 0), an
+  operator given the wrong number of inputs (10 vs 0). Both fail the pool-limit rule about
+  equally (131 vs 123): a prompt problem, not a model one.
+- Found. Hypothesis step: the smaller model cites memory in 98% of answers (70% for the
+  larger) at 74% lower cost. Diagnosis and decision steps: the larger model is no better on
+  any score and costs about 4 times as much.
+- Open. These scores measure whether an answer is well-formed and usable, not whether its
+  idea earns money. Before the models are switched, the smaller model runs the expression
+  step and its round-1 gate pass rate is compared with the larger model's.
+
 ## 2026-12-12
 
 - Found. 11-26 to 12-11: 88 test-period passes, 1 passed the platform checks. 53 were dropped
