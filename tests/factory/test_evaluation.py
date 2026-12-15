@@ -171,7 +171,8 @@ def test_run_stops_at_the_dollar_cap(tmp_path: Path) -> None:
         Ledger("sqlite://"),
         FactoryConfig(),
         VOCAB,
-        ev.EvalPlan(per_step=3, usd_cap=0.003)["expression"],  # stops at peak and off-peak prices,
+        ev.EvalPlan(per_step=3, usd_cap=0.003),  # below 2 calls at peak and off-peak prices
+        ["expression"],
         complete=_fake({"deepseek-v4-pro": [GOOD] * 3}),
         progress=said.append,
     )
