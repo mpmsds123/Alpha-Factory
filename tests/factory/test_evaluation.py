@@ -217,3 +217,26 @@ def test_eval_command_logged_only(tmp_path: Path) -> None:
     assert bad.exit_code == 2
     nokey = runner.invoke(cli.app, ["eval", "--config", str(cfg)])
     assert nokey.exit_code == 1 and "No LLM key" in nokey.output
+
+
+def test_eval_command_keeps_readme_when_the_replay_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = _db(tmp_path, [_row()])
+    cfg = tmp_path / "factory.yaml"
+    key = tmp_path / "key.json"
+    key.write_text('{"api_key": "k"}')
+    cfg.write_text(
+        f"db_path: {db}\nreports_dir: {tmp_path / 'out'}\nprivate_dir: {tmp_path / 'p'}\n"
+        f"llm: {{key_file: {key}}}\n"
+    )
+    (tmp_path / "README.md").write_text("# R\n")
+
+    def broke(self: Any, *args: Any) -> tuple[str, int, int]:
+        raise RuntimeError("Insufficient Balance")
+
+    monkeypatch.setattr(ev.LLMClient, "_provider", broke)
+    result = CliRunner().invoke(cli.app, ["eval", "--write", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "stopped" in result.output and "README not changed" in result.output
+    assert (tmp_path / "README.md").read_text() == "# R\n"

@@ -386,6 +386,12 @@ def eval_llm(
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = Path(cfg.reports_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
+    said: list[str] = []
+
+    def tell(message: str) -> None:
+        said.append(message)
+        typer.echo(message)
+
     outcomes = ev.run(
         ev.ReadOnlyDB(Path(cfg.db_path)),
         Ledger.at(out_dir / f"eval-{stamp}.db"),
@@ -393,13 +399,16 @@ def eval_llm(
         _vocab(cfg),
         plan,
         chosen,
-        progress=typer.echo,
+        progress=tell,
     )
     ev.write_csv(out_dir / f"eval-{stamp}.csv", outcomes)
     body = ev.table(ev.summary(outcomes), plan)
     typer.echo(body)
     typer.echo(f"\nPer-decision scores: {(out_dir / f'eval-{stamp}.csv').resolve()}")
-    if write:
+    stopped = any(m.startswith("stopped") for m in said)
+    if write and stopped:
+        typer.echo("README not changed: the replay stopped before the end.")
+    elif write:
         readme = Path(config).resolve().parent / "README.md"
         readme.write_text(
             ev.put_section(readme.read_text(encoding="utf-8"), body), encoding="utf-8"
