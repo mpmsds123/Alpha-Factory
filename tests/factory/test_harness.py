@@ -193,3 +193,15 @@ def test_run_drives_the_harness_end_to_end() -> None:
         batches = list(s.scalars(select(HypothesisORM).where(HypothesisORM.source == "harness")))
         assert len(batches) == 1 and batches[0].state["done"]
         assert len(batches[0].state["survivors"]) >= 1
+
+
+def test_private_vocabulary_carries_the_harness_settings(tmp_path: Any) -> None:
+    from alpha_orchestrator.factory.vocab import Vocabulary
+
+    (tmp_path / "platform.yaml").write_text(
+        "harness_ops: [Rank, ts_mean]\n"
+        "harness_orders:\n  1: ['w_avg({x}, {w})']\n  2: ['gnorm({x}, zone)', 'order({x})']\n"
+    )
+    v = Vocabulary.load(tmp_path)
+    assert v.harness_ops == {"rank", "ts_mean"}
+    assert v.harness_orders == {1: ("w_avg({x}, {w})",), 2: ("gnorm({x}, zone)", "order({x})")}
