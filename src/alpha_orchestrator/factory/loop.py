@@ -25,6 +25,7 @@ from alpha_orchestrator.factory import (
     fixes,
     gates,
     guards,
+    harness,
     memory,
     notes,
     prompts,
@@ -171,6 +172,8 @@ class Factory:
         if retried:
             moved["retried"] = retried
         b = self.config.budget
+        if self.config.harness.enabled and self.config.harness.replaces_loop:
+            return moved  # the harness opens the new work; open hypotheses still finish
         while self._open_count() < b.active_hypotheses:
             with self.ledger.session() as s:
                 if self.ledger.pending(s) >= b.queue_cap:
@@ -1220,6 +1223,8 @@ def run(
         catalog.refresh(api, ledger, config, vocab)
     factory = Factory(api, ledger, config, llm, vocab, meta or Meta.fetch(api), rng, may_open)
     selfcorr = guards.SelfCorrelation(api, config) if hasattr(api, "daily_pnl") else None
+    hz = harness.Harness(factory) if config.harness.enabled else None
+    harness_opened = 0
     idle = 0
     llm_stopped = ""
     while time.monotonic() < deadline:
@@ -1227,9 +1232,24 @@ def run(
             report.stopped_because = "daily simulation budget spent"
             break
         moved: dict[str, int] = {}
+        if hz is not None and not llm_stopped:
+            try:
+                screened = hz.advance(api) if hasattr(api, "daily_pnl") else {}
+                moved["harness"] = screened.get("expanded", 0) + screened.get("screened", 0)
+                if (
+                    harness_opened < config.harness.batches_per_run
+                    and hz.open_count() == 0
+                    and hz.open_batch() is not None
+                ):
+                    harness_opened += 1
+                    moved["harness"] = moved.get("harness", 0) + 1
+            except CostCapReached as exc:
+                llm_stopped = str(exc)
+            except LLMUnavailable as exc:
+                llm_stopped = f"LLM unavailable: {exc}"[:300]
         if not llm_stopped:
             try:
-                moved = factory.advance()
+                moved.update(factory.advance())
             except CostCapReached as exc:
                 llm_stopped = str(exc)  # queued work still runs; open work resumes later
             except LLMUnavailable as exc:

@@ -7,6 +7,24 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-15 (harness)
+
+- Found. Accounts that fill the daily quota (4 regular alphas a day) work the other way
+  round from this factory. A three-time GrandMaster's published workflow keeps the LLM at
+  the two ends only: it writes 50-100 simple seeds from field names and descriptions, and
+  explains the survivors; screening, pruning and expansion are code. This factory had the
+  LLM in the middle (diagnose, decide, mutate, up to 12 backtests per idea) and produced 1
+  submitted alpha in a month.
+- Changed. New `harness.py`, after that workflow: seeds (LLM, field name, type and
+  description only) -> parse and operator checks, reducer added to bare vector fields ->
+  backtest -> train-period screen (Sharpe > 0.6, Fitness > 0.4) -> dead factors dropped
+  (flat PnL tail) -> multi-channel correlation pruning (Sharpe, Fitness, margin; 0.85 /
+  0.80 / 0.75) -> survivors expanded through private order-1/2/3 templates and screened
+  again. Correlations use PnL before the test period only. Every harness alpha goes
+  through the existing gates (train, robustness run, test period, platform checks,
+  review). Off by default; when on, the old loop opens no new hypotheses (open ones
+  finish).
+
 ## 2026-12-14 (robustness run)
 
 - Found. Since 2026-11-13: 6,128 backtests, 128 passed the train gate, 98 the test-period
