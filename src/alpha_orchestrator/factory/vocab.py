@@ -53,6 +53,10 @@ class Vocabulary:
     # region -> the larger-company / more liquid universe used for the robustness check
     # (gates.mark_train); a region without one keeps the train gate on its numbers alone
     robust_universe: dict[str, str] = field(default_factory=dict)
+    # harness.py: operators the seed step may use (empty: every live operator), and the
+    # expansion templates per order; placeholders {x} expression, {w} window, {g} group
+    harness_ops: frozenset[str] = frozenset()
+    harness_orders: dict[int, tuple[str, ...]] = field(default_factory=dict)
     # region -> neutralization to start from (the first offered one otherwise)
     default_neutralization: dict[str, str] = field(default_factory=dict)
     # regions whose investability test is passed by simulating with max-trade on

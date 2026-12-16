@@ -190,4 +190,28 @@ PRIOR_SEED = _prompt(
     "document has no such claim.",
 )
 
-ALL = {p.step: p for p in (HYPOTHESIS, EXPRESSION, DIAGNOSIS, DECISION, PRIOR_SEED)}
+
+# ---------- seeds (harness.py) ----------
+class Seed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expression: str = Field(min_length=3, description="one short expression")
+    meaning: str = Field(min_length=10, description="its economic meaning, one sentence")
+
+
+class SeedsOut(Cited):
+    seeds: list[Seed] = Field(min_length=1, max_length=120)
+
+
+SEEDS = _prompt(
+    "seeds",
+    "Write 'count' bare signals from the fields given. Each is a short, simple expression "
+    "with a plain economic meaning: one field or two, one to three operators, only "
+    "operators from 'operators', only fields from 'fields', and lookback windows only from "
+    "'windows'. Be varied and inventive "
+    "across the fields and the kinds of idea; keep every expression simple and pure. A "
+    "field of type VECTOR may be written bare (the program adds the reducer). Give each "
+    "signal its meaning in one sentence. There are no records or priors: leave 'cites' "
+    "empty and set no_relevant_record.",
+)
+
+ALL = {p.step: p for p in (HYPOTHESIS, EXPRESSION, DIAGNOSIS, DECISION, PRIOR_SEED, SEEDS)}
