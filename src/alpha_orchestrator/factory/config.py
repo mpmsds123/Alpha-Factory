@@ -206,6 +206,7 @@ class LLMConfig:
             "diagnosis": "deepseek-flash",
             "decision": "deepseek-flash",
             "prior_seed": "deepseek-flash",
+            "seeds": "deepseek-v4-pro",  # the article: stronger models write better seeds
         }
     )
     max_tokens: dict[str, int] = field(
@@ -215,6 +216,7 @@ class LLMConfig:
             "diagnosis": 800,
             "decision": 1000,
             "prior_seed": 1500,
+            "seeds": 8000,
         }
     )
     temperature: float = 0.4
@@ -277,6 +279,31 @@ class Policy:
 
 
 @dataclass
+class Harness:
+    """The seed-and-screen pipeline (harness.py), after a three-time GrandMaster's
+    published workflow: the LLM only writes simple seeds; code screens, prunes and
+    expands them. Off until switched on (factory.local.yaml: harness: {enabled: true})."""
+
+    enabled: bool = False
+    # when on, the old one-hypothesis-at-a-time loop opens nothing new (its open
+    # hypotheses still finish): the article's point is to keep the LLM out of the middle
+    replaces_loop: bool = True
+    batches_per_run: int = 1  # new seed batches opened per run
+    fields: int = 20  # fields shown to the LLM per batch: name, type, description only
+    seeds: int = 60  # seeds asked for (the article: 50-100)
+    max_reducers: int = 3  # vector reducers tried on a bare vector field
+    # screen on the train period (the test period stays held out): the article's
+    # starting values, Sharpe > 0.6 and Fitness > 0.4
+    min_sharpe: float = 0.6
+    min_fitness: float = 0.4
+    dead_tail_days: int = 20  # PnL flat (all zero) over the last days: a dead factor
+    # correlation pruning, per channel: (candidates admitted so far, max correlation)
+    corr_steps: tuple[tuple[int, float], ...] = ((5, 0.85), (10, 0.80), (10**9, 0.75))
+    max_order: int = 3  # bare seeds are order 0; templates give orders 1, 2, 3
+    children_per_survivor: int = 8  # template variants queued per survivor and order
+
+
+@dataclass
 class FactoryConfig:
     db_path: str = "~/.alpha_factory/factory_v8.db"
     reports_dir: str = "reports"
@@ -296,6 +323,7 @@ class FactoryConfig:
     policy: Policy = field(default_factory=Policy)
     slots: Slots = field(default_factory=Slots)
     checks: Checks = field(default_factory=Checks)
+    harness: Harness = field(default_factory=Harness)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "FactoryConfig":
@@ -342,7 +370,15 @@ class FactoryConfig:
             policy=Policy(**(raw.get("policy") or {})),
             slots=Slots(**slots_raw),
             checks=Checks(**(raw.get("checks") or {})),
+            harness=_harness(raw.get("harness") or {}),
         )
+
+
+def _harness(raw: dict[str, Any]) -> Harness:
+    raw = dict(raw)
+    if "corr_steps" in raw:
+        raw["corr_steps"] = tuple((int(n), float(c)) for n, c in raw["corr_steps"])
+    return Harness(**raw)
 
 
 def llm_key_available(path: str) -> bool:
