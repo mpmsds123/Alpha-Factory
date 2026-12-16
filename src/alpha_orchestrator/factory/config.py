@@ -196,13 +196,13 @@ class Cost:
 class LLMConfig:
     base_url: str = "https://api.deepseek.com"
     key_file: str = "~/secrets/deepseek.json"
-    # Ideas and their first expressions decide everything downstream: stronger model.
-    # Diagnosis and decision are short, structured judgements: cheaper model. Every
-    # decision row records the model, so passing alphas per $ can overturn this.
+    # All steps on the cheaper model since 2026-12-15: in `alpha-factory eval` (2026-12-14)
+    # it matched or beat deepseek-v4-pro on every step, e.g. expressions passing the local
+    # checks 75% vs 59% at 77% lower cost. Every decision row records the model.
     models: dict[str, str] = field(
         default_factory=lambda: {
-            "hypothesis": "deepseek-v4-pro",
-            "expression": "deepseek-v4-pro",
+            "hypothesis": "deepseek-flash",
+            "expression": "deepseek-flash",
             "diagnosis": "deepseek-flash",
             "decision": "deepseek-flash",
             "prior_seed": "deepseek-flash",

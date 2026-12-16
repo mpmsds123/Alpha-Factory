@@ -7,6 +7,15 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-15
+
+- Changed. Hypothesis and expression steps move from deepseek-v4-pro to deepseek-flash, on
+  the 2026-12-14 evaluation: flash's expressions passed the local checks 75% of the time
+  against 59% (77% lower cost), and its hypotheses cited memory 98% against 70% (74% lower
+  cost). Runs from 2026-12-16 use flash for all four LLM steps. The robustness run (train
+  gate) went live 2026-12-14, so results from 2026-12-14 to 2026-12-15 have the new gate and
+  the old models; compare by date.
+
 ## 2026-12-14 (robustness run)
 
 - Found. Since 2026-11-13: 6,128 backtests, 128 passed the train gate, 98 the test-period
