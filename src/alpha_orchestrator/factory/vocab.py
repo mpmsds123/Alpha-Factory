@@ -105,4 +105,9 @@ class Vocabulary:
                 str(k): str(v) for k, v in (raw.get("default_neutralization") or {}).items()
             },
             max_trade_on=frozenset(str(x) for x in raw.get("max_trade_on") or []),
+            harness_ops=low("harness_ops"),
+            harness_orders={
+                int(k): tuple(str(t) for t in v)
+                for k, v in (raw.get("harness_orders") or {}).items()
+            },
         )
