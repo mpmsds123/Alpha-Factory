@@ -264,6 +264,7 @@ during a run to `reports/` (git-ignored, it contains real expressions):
 | `hypotheses.csv` | Memory B, one row per hypothesis |
 | `priors.csv` | Memory A with current confidence |
 | `review_queue.csv` | alphas stored for review |
+| `daily/<day>.txt` | a plain-text report of each quota day: simulations, passes at each gate, submissions, LLM cost, where the files are; `alpha-factory daily` writes it at the end of every run, also one that stops early |
 
 The database (`~/.alpha_factory/factory_v8.db`) holds the tables `hypotheses`,
 `expressions` (with `parent_id` lineage), `simulations` (train, test and whole-period

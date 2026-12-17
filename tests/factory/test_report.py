@@ -135,3 +135,17 @@ def test_quota_day_label() -> None:
     assert report._day(datetime(2026, 11, 12, 6, 0, tzinfo=UTC), cfg) == "2026-11-12"
     assert report._day(datetime(2026, 11, 12, 4, 0, tzinfo=UTC), cfg) == "2026-11-11"
     assert report._day(None, cfg) == ""
+
+
+def test_daily_text_report(tmp_path: Path) -> None:
+    cfg = FactoryConfig(reports_dir=str(tmp_path))
+    ledger = Ledger("sqlite://")
+    _seed(ledger, usd=0.5, stored=2)
+    path = report.write_daily(ledger, cfg)
+    assert path.parent == tmp_path / "daily" and path.suffix == ".txt"
+    text = path.read_text(encoding="utf-8")
+    assert "回测：2 次完成" in text
+    assert "平台检查通过：2" in text and "存进待审（含已提交）：2" in text
+    assert "review_queue.csv" in text and "daily" in text
+    empty = report.daily_text(Ledger("sqlite://"), cfg)  # a day with nothing run
+    assert "回测：0 次完成" in empty

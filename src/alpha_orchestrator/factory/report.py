@@ -7,6 +7,7 @@ CSVs (in reports_dir, git-ignored because they hold real expressions):
   hypotheses.csv      one row per hypothesis (Memory B)
   priors.csv          one row per prior with its current confidence (Memory A)
   review_queue.csv    alphas stored for your review
+  daily/<day>.txt     the plain-text report of each day (`alpha-factory daily` writes it)
 """
 
 import csv
@@ -382,3 +383,51 @@ def write_all(ledger: Ledger, config: FactoryConfig, status: str = "") -> Path:
     _write(out / "priors.csv", list(priors[0]) if priors else ["id"], priors)
     _write(out / "review_queue.csv", list(queue[0]) if queue else ["simulation"], queue)
     return out
+
+
+def daily_text(ledger: Ledger, config: FactoryConfig, now: datetime | None = None) -> str:
+    """A short plain-text report of one quota day, for the owner to read."""
+    day = _day(now or datetime.now(UTC), config)
+    stages, _ = stage_rows(ledger, config)
+    c: dict[str, Any] = next((r for r in stages if r["day"] == day), {})
+    with ledger.session() as s:
+        submitted = s.scalar(
+            select(func.count())
+            .select_from(SimulationORM)
+            .where(SimulationORM.review == Review.SUBMITTED)
+        )
+    out = Path(config.reports_dir)
+    return "\n".join(
+        [
+            f"alpha 工厂每日报告 {day}（平台日：前一天 21:00 到当天 21:00，太平洋时间）",
+            "",
+            f"新假设：{c.get('hypotheses_opened', 0)} 个；"
+            f"新表达式：{c.get('expressions_proposed', 0)} 个"
+            f"（本地检查通过 {c.get('expressions_valid', 0)}）",
+            f"回测：{c.get('simulations_done', 0)} 次完成，"
+            f"{c.get('simulations_failed', 0)} 次失败；"
+            f"每日上限 {config.budget.daily_sim_cap}",
+            f"训练期通过：{c.get('train_pass', 0)}；测试期通过：{c.get('oos_pass', 0)}；"
+            f"平台检查通过：{c.get('platform_pass', 0)}",
+            f"存进待审（含已提交）：{c.get('stored_for_review', 0)}；累计已提交：{submitted or 0}",
+            f"LLM 花费：${c.get('llm_usd', 0)}",
+            "",
+            "结果在哪里：",
+            f"  {out / 'review_queue.csv'}   待审 alpha",
+            f"  {out / 'stages.csv'}   每天每一步的数字",
+            f"  {out / 'hypotheses.csv'}   每个假设",
+            f"  {config.db_path}   全部记录",
+            f"  {out / 'daily'}/   每天一份这样的报告",
+            f"写于 {datetime.now(UTC).astimezone(ZoneInfo(config.budget.quota_timezone)):%F %T}",
+            "",
+        ]
+    )
+
+
+def write_daily(ledger: Ledger, config: FactoryConfig, now: datetime | None = None) -> Path:
+    """Write the day's text report to reports/daily/<day>.txt; return its path."""
+    when = now or datetime.now(UTC)
+    path = Path(config.reports_dir) / "daily" / f"{_day(when, config)}.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(daily_text(ledger, config, when), encoding="utf-8")
+    return path
