@@ -198,28 +198,44 @@ def daily(
     from alpha_orchestrator.factory import slots
 
     deadline = time.monotonic() + min(hours * 3600, _seconds_to_reset(config))
-    for attempt in range(1, DAILY_MAX_RUNS + 1):
-        left = (deadline - time.monotonic()) / 60
-        if left < 5:
-            break
-        cfg, ledger = _ctx(config)
-        with ledger.session() as s:
-            if slots.next_slot(s, cfg) is None:
-                typer.echo("Every daily slot is filled.")
+    try:
+        for attempt in range(1, DAILY_MAX_RUNS + 1):
+            left = (deadline - time.monotonic()) / 60
+            if left < 5:
                 break
-        try:
-            run(minutes=left, config=config, scheduled=True)
-            break  # finished normally: budget, deadline or nothing left
-        except typer.Exit as stop:
-            if stop.exit_code == 2:  # face check: only the owner can do it, so wait for it
-                if attempt == DAILY_MAX_RUNS or not _wait_for_face_check(deadline):
+            cfg, ledger = _ctx(config)
+            with ledger.session() as s:
+                if slots.next_slot(s, cfg) is None:
+                    typer.echo("Every daily slot is filled.")
+                    break
+            try:
+                run(minutes=left, config=config, scheduled=True)
+                break  # finished normally: budget, deadline or nothing left
+            except typer.Exit as stop:
+                if stop.exit_code == 2:  # face check: only the owner can do it, so wait for it
+                    if attempt == DAILY_MAX_RUNS or not _wait_for_face_check(deadline):
+                        raise
+                    typer.echo("Face check done; resuming.")
+                    continue
+                if stop.exit_code != 3 or attempt == DAILY_MAX_RUNS:
                     raise
-                typer.echo("Face check done; resuming.")
-                continue
-            if stop.exit_code != 3 or attempt == DAILY_MAX_RUNS:
-                raise
-            typer.echo(f"Paused; trying again in {DAILY_RETRY_WAIT_S // 60} minutes.")
-            time.sleep(DAILY_RETRY_WAIT_S)
+                typer.echo(f"Paused; trying again in {DAILY_RETRY_WAIT_S // 60} minutes.")
+                time.sleep(DAILY_RETRY_WAIT_S)
+
+    finally:  # every daily run, also one that stops early, leaves the day's text report
+        _write_daily_report(config)
+
+
+def _write_daily_report(config: Path) -> None:
+    from alpha_orchestrator.factory import report
+
+    try:
+        cfg, ledger = _ctx(config)
+        path = report.write_daily(ledger, cfg)
+        typer.echo(path.read_text(encoding="utf-8"))
+        typer.echo(f"Daily report: {path}")
+    except Exception as exc:  # the report must never hide the run's own result
+        typer.echo(f"Daily report not written: {type(exc).__name__}: {exc}")
 
 
 RESET_MARGIN_S = 900  # stop 15 minutes before the quota day ends

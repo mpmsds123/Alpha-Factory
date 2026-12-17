@@ -141,8 +141,10 @@ def test_daily_retries_pauses_and_stops_on_face_check(
     monkeypatch.setattr("time.sleep", lambda _: None)
     # pin the time left: near the 21:00 quota reset the real clock leaves < 5 minutes
     monkeypatch.setattr(cli, "_seconds_to_reset", lambda _config: 10 * 3600.0)
-    assert RUNNER.invoke(cli.app, ["daily", "--config", cfg]).exit_code == 0
+    result = RUNNER.invoke(cli.app, ["daily", "--config", cfg])
+    assert result.exit_code == 0
     assert len(calls) == 3  # two pauses, then a normal finish
+    assert "Daily report:" in result.output  # the run writes its own text report
 
     def face(minutes: float, config: Path, scheduled: bool = False) -> None:
         calls.append(minutes)
@@ -151,8 +153,10 @@ def test_daily_retries_pauses_and_stops_on_face_check(
     monkeypatch.setattr(cli, "run", face)
     monkeypatch.setattr(cli, "_wait_for_face_check", lambda _deadline: False)
     calls.clear()
-    assert RUNNER.invoke(cli.app, ["daily", "--config", cfg]).exit_code == 2
+    result = RUNNER.invoke(cli.app, ["daily", "--config", cfg])
+    assert result.exit_code == 2
     assert len(calls) == 1  # the owner never did the check before the deadline
+    assert "Daily report:" in result.output  # a stopped run still leaves the report
 
     codes = iter([2, 0])
     monkeypatch.setattr(cli, "run", fake_run)

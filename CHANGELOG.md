@@ -7,6 +7,13 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-16 (daily report)
+
+- Changed. `alpha-factory daily` writes `reports/daily/<day>.txt` when it ends, also after
+  a face-check stop: simulations, passes at each gate, alphas stored and submitted, LLM
+  cost and where each file is. The owner asked for a report written by the program itself
+  instead of a scheduled assistant task.
+
 ## 2026-12-15 (harness)
 
 - Found. Accounts that fill the daily quota (4 regular alphas a day) work the other way
