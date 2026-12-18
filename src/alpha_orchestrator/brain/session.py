@@ -291,8 +291,14 @@ class BrainSession:
             raise NeedBiometric(str(pending))
 
     def complete_biometric(self, url: str) -> bool:
-        """POST back to the Persona URL after the human finished the face check."""
-        response = self.http.post(url)
+        """POST back to the Persona URL after the human finished the face check.
+
+        The platform only accepts this with the same password credentials as the login
+        that raised the check (its own sample code keeps them on the session). Without
+        them it never answers 201, so a passed check was never noticed and the same page
+        was opened again (2026-12-18)."""
+        creds = self.credentials
+        response = self.http.post(url, auth=(creds.email, creds.password))
         if response.status_code == 201:
             self.store.save_cookies(self.http.cookies)
             self.store.update_meta(pending_biometric=None)
