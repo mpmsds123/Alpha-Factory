@@ -386,3 +386,18 @@ def test_an_expired_shared_cookie_is_not_adopted(tmp_path: Path) -> None:
     session, _ = make(lambda r: httpx.Response(401), tmp_path / "f")
     session.store.shared = [shared]
     assert not session.adopt_shared()
+
+
+def test_persona_completion_sends_the_login_credentials(tmp_path: Path) -> None:
+    """Without the password credentials the platform never confirms a passed face check."""
+    url = "https://api.example.test/authentication/persona?inquiry=pending"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and "authorization" not in request.headers:
+            return httpx.Response(401)
+        return httpx.Response(201)
+
+    session, _ = make(handler, tmp_path)
+    session.store.update_meta(pending_biometric=url)
+    assert session.complete_biometric(url)
+    assert session.store.meta()["pending_biometric"] is None
