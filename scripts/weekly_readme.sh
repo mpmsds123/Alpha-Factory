@@ -25,7 +25,7 @@ clone() {
   local url dir="$WORK/$2"
   url="https://github.com/$NAME/$1.git"
   if [[ ! -d "$dir/.git" ]]; then git clone -q "$url" "$dir" || return 1; fi
-  git -C "$dir" fetch -q origin main && git -C "$dir" checkout -q -B main origin/main \
+  git -C "$dir" fetch -q origin main && git -C "$dir" checkout -q -f -B main origin/main \
     && git -C "$dir" reset -q --hard origin/main \
     && git -C "$dir" config user.name "$NAME" && git -C "$dir" config user.email "$EMAIL"
 }

@@ -199,9 +199,9 @@ def test_private_vocabulary_carries_the_harness_settings(tmp_path: Any) -> None:
     from alpha_orchestrator.factory.vocab import Vocabulary
 
     (tmp_path / "platform.yaml").write_text(
-        "harness_ops: [Rank, ts_mean]\n"
+        "harness_ops: [Rank, W_avg]\n"
         "harness_orders:\n  1: ['w_avg({x}, {w})']\n  2: ['gnorm({x}, zone)', 'order({x})']\n"
     )
     v = Vocabulary.load(tmp_path)
-    assert v.harness_ops == {"rank", "ts_mean"}
+    assert v.harness_ops == {"rank", "w_avg"}
     assert v.harness_orders == {1: ("w_avg({x}, {w})",), 2: ("gnorm({x}, zone)", "order({x})")}
