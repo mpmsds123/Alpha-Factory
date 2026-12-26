@@ -7,6 +7,13 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-25 (face check)
+
+- Found. A face-check page left open by one run was shown again by the next: the 12-25 run
+  opened the page of 12-24, which had expired, so the owner's check never counted.
+- Changed. A daily run that has to wait for a face check first asks for a new page, at most
+  one password login per 30 minutes. A dropped connection during the wait no longer ends it.
+
 ## 2026-12-25 (weekly)
 
 - Ran. 2026-12-19 to 2026-12-25: 0 hypotheses, 547 expressions proposed (335 passed local
