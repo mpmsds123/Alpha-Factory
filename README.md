@@ -9,7 +9,7 @@ submission automatic.
 ## 1. Version and run logic
 
 <!-- version:start -->
-Version 0.5.0, last code change 5a2cb73 (2026-12-10). Updated 2026-12-11.
+Version 0.5.0, last code change b71c82e (2026-12-25). Updated 2026-12-25.
 <!-- version:end -->
 
 One run, from start to finish:
@@ -139,30 +139,32 @@ platform's own checks; an alpha that clears all of them is stored for review.
 <!-- performance:start -->
 | Week (Mon–Sun) | Backtests | Held-out passes | Passing alphas | Factory submissions | Account submissions | Portfolio Sharpe |
 |---|---:|---:|---:|---:|---:|---:|
-| 2026-12-07 to 2026-12-11 (so far) | 1,524 | 30 | 0 | 0 | 0 | 7.15 |
+| 2026-12-21 to 2026-12-25 (so far) | 308 | 0 | 0 | 0 | 0 | 7.17 |
+| 2026-12-14 to 2026-12-20 | 785 | 6 | 0 | 0 | 0 | 7.17 |
+| 2026-12-07 to 2026-12-13 | 2,042 | 40 | 1 | 0 | 1 | 7.17 |
 | 2026-11-30 to 2026-12-06 | 1,922 | 15 | 1 | 0 | 1 | 7.15 |
 | 2026-11-23 to 2026-11-29 | 912 | 43 | 0 | 0 | 3 | 7.15 |
 | 2026-11-16 to 2026-11-22 | 571 | 0 | 0 | 0 | 0 | 6.86 |
 | 2026-11-09 to 2026-11-15 | 681 | 0 | 0 | 0 | 3 | 6.86 |
 
-Portfolio Sharpe: equal-weight sum of the daily PnL of every alpha the account had submitted by the end of that week (78 now), last 4 simulated years. It is in-sample, and includes alphas from the sibling scanner.
+Portfolio Sharpe: equal-weight sum of the daily PnL of every alpha the account had submitted by the end of that week (79 now), last 4 simulated years. It is in-sample, and includes alphas from the sibling scanner.
 
-Updated 2026-12-11 from the run database. This week: 2026-12-05 to 2026-12-11 (quota days, Pacific). All time: since 2026-11-13.
+Updated 2026-12-25 from the run database. This week: 2026-12-19 to 2026-12-25 (quota days, Pacific). All time: since 2026-11-13.
 
 | Stage | This week | Prior week | All time |
 |---|---:|---:|---:|
-| Hypotheses opened | 788 | 804 | 2,275 |
-| Expressions proposed | 4,175 | 3,637 | 11,106 |
-| Expressions passing local checks | 1,763 | 2,539 | 5,935 |
-| Simulations completed | 1,670 | 2,351 | 5,610 |
-| Round-1 gate cleared (hypotheses) | 112 | 109 | 262 |
-| Train gate passed | 32 | 56 | 118 |
-| Test-period gate passed | 32 | 32 | 88 |
-| Platform checks passed | 1 | 0 | 1 |
-| Stored for review | 0 | 0 | 0 |
-| Share of expressions passing local checks | 42.2% | 69.8% | 53.4% |
-| LLM cost (USD) | 12.63 | 12.80 | 34.08 |
-| LLM cost per simulation (USD) | 0.008 | 0.005 | 0.006 |
+| Hypotheses opened | 0 | 231 | 2,506 |
+| Expressions proposed | 547 | 1,740 | 13,393 |
+| Expressions passing local checks | 335 | 1,238 | 7,508 |
+| Simulations completed | 322 | 1,289 | 7,221 |
+| Round-1 gate cleared (hypotheses) | 0 | 44 | 306 |
+| Train gate passed | 0 | 16 | 134 |
+| Test-period gate passed | 0 | 16 | 104 |
+| Platform checks passed | 0 | 1 | 2 |
+| Stored for review | 0 | 1 | 1 |
+| Share of expressions passing local checks | 61.2% | 71.1% | 56.1% |
+| LLM cost (USD) | 0.06 | 2.82 | 36.97 |
+| LLM cost per simulation (USD) | 0.000 | 0.002 | 0.005 |
 <!-- performance:end -->
 
 ## LLM evaluation
@@ -194,8 +196,8 @@ log shows no occurrence after the fix. The list is `weekly_issues.yaml`.
 <!-- issues:start -->
 | Issue | Found | Seen this week | Status |
 |---|---|---:|---|
-| The dollars-per-passing-alpha guard stops all new hypotheses (nothing stored yet, so it stays shut until the spend leaves the 7-day window) | 2026-11-28 | 23,340 blocked attempts | back after the 2026-11-30 fix: 27,560 blocked attempts since |
-| Deferred platform checks are re-sent about every 2 seconds, which uses most of the account's hourly request allowance | 2026-11-28 | 278 deferred checks | back after the 2026-11-30 fix: 367 deferred checks since |
+| The dollars-per-passing-alpha guard stops all new hypotheses (nothing stored yet, so it stays shut until the spend leaves the 7-day window) | 2026-11-28 | 0 blocked attempts | back after the 2026-11-30 fix: 27,560 blocked attempts since |
+| Deferred platform checks are re-sent about every 2 seconds, which uses most of the account's hourly request allowance | 2026-11-28 | 0 deferred checks | back after the 2026-11-30 fix: 418 deferred checks since |
 | Runs that ended without a single simulation | 2026-11-27 | 0 runs | open |
 | LLM provider refused or returned an empty answer | 2026-11-21 | 0 runs stopped | back after the 2026-11-27 fix: 1 runs stopped since |
 <!-- issues:end -->

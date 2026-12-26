@@ -7,6 +7,19 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-25 (weekly)
+
+- Ran. 2026-12-19 to 2026-12-25: 0 hypotheses, 547 expressions proposed (335 passed local
+  checks), 322 simulations, LLM cost $0.06.
+- Found. Round-1 gate cleared by 0 hypotheses; train gate 0, test-period gate 0, platform
+  checks 0; 0 stored for review.
+- Changed. Private operator names removed from three tracked files, and the Sunday README job
+  no longer stays blocked after a failed week (#25; details in the next entry).
+- Open. 12-20 to 12-23 each ended with "nothing left to do" after 14, 15, 204 and 51
+  simulations, far below the 1,000 daily cap; no expression passed the train gate.
+- Open. Face checks: 12-19 simulated nothing; 12-24 stopped after 38 simulations; the 12-25
+  run was still waiting for one at report time.
+
 ## 2026-12-25 (public files)
 
 - Found. The public-file check failed on the owner's machine: three tracked files (two of
