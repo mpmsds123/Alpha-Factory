@@ -401,3 +401,38 @@ def test_persona_completion_sends_the_login_credentials(tmp_path: Path) -> None:
     session.store.update_meta(pending_biometric=url)
     assert session.complete_biometric(url)
     assert session.store.meta()["pending_biometric"] is None
+
+
+def test_expired_face_check_page_is_replaced_once_per_cooldown(tmp_path: Path) -> None:
+    """12-25: the run reopened the page of 12-24, and the owner's check never counted."""
+    old = "https://api.example.test/authentication/persona?inquiry=old"
+    posts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posts.append(request.method)
+        headers = {"WWW-Authenticate": "persona", "Location": "/authentication/persona?inquiry=new"}
+        return httpx.Response(401, headers=headers)
+
+    session, _ = make(handler, tmp_path, clock=lambda: 100_000.0)
+    session.store.update_meta(pending_biometric=old, last_password_login=10_000.0)
+    assert not session.renew_biometric()
+    assert session.store.meta()["pending_biometric"].endswith("inquiry=new")
+    assert not session.renew_biometric()  # just logged in: the page is kept
+    assert posts == ["POST"]
+
+
+def test_failed_renewal_keeps_the_pending_face_check(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    session, _ = make(handler, tmp_path, clock=lambda: 100_000.0)
+    session.store.update_meta(pending_biometric="old", last_password_login=10_000.0)
+    assert not session.renew_biometric()
+    assert session.store.meta()["pending_biometric"] == "old"
+
+
+def test_renewal_that_needs_no_face_check_logs_in(tmp_path: Path) -> None:
+    session, _ = make(lambda r: httpx.Response(201), tmp_path, clock=lambda: 100_000.0)
+    session.store.update_meta(pending_biometric="old", last_password_login=10_000.0)
+    assert session.renew_biometric()
+    assert session.store.meta()["pending_biometric"] is None

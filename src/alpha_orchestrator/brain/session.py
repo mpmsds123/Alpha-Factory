@@ -285,6 +285,25 @@ class BrainSession:
         self.store.save_cookies(self.http.cookies)
         self.store.update_meta(pending_biometric=None)
 
+    def renew_biometric(self) -> bool:
+        """Replace a face-check page left by an earlier run with a new one, for a program
+        about to show it to the owner. True when the login went through without a check.
+        A page from a login inside the cooldown is kept, so this adds at most one password
+        login per cooldown. If the new login fails, the old page stays pending."""
+        meta = self.store.meta()
+        pending = meta.get("pending_biometric")
+        if self._clock() - float(meta.get("last_password_login", 0.0)) < RELOGIN_COOLDOWN_SECONDS:
+            return False
+        self.store.update_meta(pending_biometric=None)
+        try:
+            self.login()
+            return True
+        except NeedBiometric:
+            return False
+        except (AuthenticationFailed, httpx.TransportError):
+            self.store.update_meta(pending_biometric=pending)
+            return False
+
     def _require_human_if_pending(self, interactive: bool) -> None:
         pending = self.store.meta().get("pending_biometric")
         if pending and not interactive:

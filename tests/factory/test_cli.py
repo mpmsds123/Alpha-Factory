@@ -166,6 +166,46 @@ def test_daily_retries_pauses_and_stops_on_face_check(
     assert len(calls) == 2  # waited for the check, then resumed
 
 
+def test_face_check_wait_opens_the_renewed_page_and_survives_a_dropped_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    from types import SimpleNamespace
+
+    import httpx
+
+    meta = {"pending_biometric": "old"}
+    answers = iter([httpx.ConnectError("dropped"), False, True])
+
+    class FakeSession:
+        store = SimpleNamespace(meta=lambda: meta)
+
+        def renew_biometric(self) -> bool:
+            meta["pending_biometric"] = "new"
+            return False
+
+        def complete_biometric(self, url: str) -> bool:
+            assert url == "new"
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def adopt_shared(self) -> bool:
+            return False
+
+        def close(self) -> None:
+            pass
+
+    opened: list[str] = []
+    monkeypatch.setattr(cli, "BrainSession", FakeSession)
+    monkeypatch.setattr(cli, "notify", lambda _msg: None)
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    assert cli._wait_for_face_check(time.monotonic() + 60)
+    assert opened == ["new"]
+
+
 def test_scanner_runs_turns_on_the_shared_login(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

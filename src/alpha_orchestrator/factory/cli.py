@@ -165,20 +165,28 @@ FACE_POLL_S = 30  # while waiting for the owner's face check
 
 def _wait_for_face_check(deadline: float) -> bool:
     """A scheduled run that hits a face check waits for it instead of quitting: it opens
-    the check page once, then every 30 s asks the platform whether it was finished, or
+    a fresh check page once (a page left by an earlier run has expired), then every 30 s
+    asks the platform whether it was finished, or
     whether another program on the account (the scanner) already logged in. False when
     the day's deadline comes first."""
     import time
 
+    import httpx
+
     session = BrainSession()
     try:
+        if session.renew_biometric():
+            return True
         url = session.store.meta().get("pending_biometric")
         if url:
             webbrowser.open(str(url))
         notify("Face check needed: the factory resumes by itself once it is done")
         while time.monotonic() < deadline:
-            if (url and session.complete_biometric(str(url))) or session.adopt_shared():
-                return True
+            try:
+                if (url and session.complete_biometric(str(url))) or session.adopt_shared():
+                    return True
+            except httpx.TransportError:  # a dropped connection: ask again at the next check
+                pass
             time.sleep(FACE_POLL_S)
         return False
     finally:
