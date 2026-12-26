@@ -7,6 +7,15 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-25 (public files)
+
+- Found. The public-file check failed on the owner's machine: three tracked files (two of
+  them tests) named platform operators, added 2026-12-11 to 2026-12-16. CI could not see it,
+  because it has no private vocabulary to compare with. It also stopped the Sunday README
+  update from 2026-12-13 on; the README left half-written then blocked the next one.
+- Changed. Two repair instructions now describe the change in plain words, and the tests use
+  made-up names. The Sunday job discards what a failed week left in its own clone.
+
 ## 2026-12-16 (daily report)
 
 - Changed. `alpha-factory daily` writes `reports/daily/<day>.txt` when it ends, also after
