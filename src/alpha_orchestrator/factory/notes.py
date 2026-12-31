@@ -25,13 +25,14 @@ STATUS = "STATUS.md"
 LESSONS = "LESSONS.md"
 RULES_MAX_CHARS = 4000  # every LLM call carries it; keep it short
 LESSONS_SHOWN = 8
+LESSONS_FOR_LLM = ("crowded", "first_pass")  # the other triggers are about running, not ideas
 RATE_JUMP = 0.30
 
 DEFAULT_RULES = """# Rules (shown to every LLM call; keep under 4,000 characters)
 
 1. One hypothesis, one mechanism. Every expression must follow from the claim.
 2. Respect the slot: its operator and field limits are hard limits.
-3. A slot outside the pool must use more than the pool's operators or fields.
+3. Use one dataset only: never combine it with a field from another one.
 4. Never use a field on the crowded list, except the hypothesis field itself.
 5. When a fix is given, make exactly that change and nothing else.
 6. After a correlation failure, keep the claim and change the structure; do not
@@ -94,7 +95,9 @@ def recent_lessons(memory_dir: str, k: int = LESSONS_SHOWN) -> list[str]:
         if not b.startswith("## L"):
             continue
         head, _, body = b.partition("\n")
-        number = head.split()[1]
+        number, _, trigger = head.removeprefix("## ").partition(" ")
+        if trigger.strip("[").split(":")[0] not in LESSONS_FOR_LLM:
+            continue
         out.append(f"{number}: {' '.join(body.split())}"[:300])
     return out[-k:]
 

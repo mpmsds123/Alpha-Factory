@@ -11,6 +11,7 @@ from alpha_orchestrator.factory.models import (
     PriorORM,
     Verdict,
 )
+from alpha_orchestrator.factory.semantic import Matcher
 
 CFG = Memory()
 
@@ -98,8 +99,13 @@ def test_prior_retrieval_and_update() -> None:
             is None
         )
         assert general is not None and specific is not None
-        got = memory.retrieve_priors(s, {"category": "cat_a", "hypothesis_type": "reversal"}, CFG)
-        assert [p.id for p in got] == [specific.id, general.id]
+        general.claim = "insider purchases by executives predict returns"
+        specific.claim = "analyst revisions drift"
+        s.flush()
+        text = "Shares bought by company executives (insider purchases)"
+        got = memory.retrieve_priors(s, text, CFG, Matcher())
+        assert got[0].id == general.id  # by content, though no category matches
+        assert memory.retrieve_priors(s, "", CFG, Matcher()) == []
         h = _closed(s, verdict=Verdict.IDEA_FAILED)
         s.add(DecisionORM(hypothesis_id=h.id, step="x", cited=[f"P{general.id}", "H3", "P999"]))
         s.flush()
@@ -107,6 +113,8 @@ def test_prior_retrieval_and_update() -> None:
         assert (general.a, general.b) == (3.0, 3.0)
         assert general.history[-1]["verdict"] == Verdict.IDEA_FAILED
         h.verdict = Verdict.BUDGET
+        assert memory.update_priors(s, h) == []
+        h.verdict = Verdict.SUPPORTED  # promising is not a success
         assert memory.update_priors(s, h) == []
         h.verdict = Verdict.PASSED
         memory.update_priors(s, h)

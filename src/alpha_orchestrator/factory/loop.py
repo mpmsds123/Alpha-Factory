@@ -1,14 +1,18 @@
 """The research loop: one hypothesis at a time, searched by LLM-guided mutation.
 
     pick field (program) -> (a) hypothesis -> (b) 1-3 expressions -> simulate
-      -> (c) diagnosis -> stopping rule (program) -> (d) mutate / revise / drop -> ...
+      -> (c) judge the idea (program): it holds, it is reversed, or it is dropped
+      -> stopping rule (program) -> (d) one change from the fix table -> ...
 
+An expression that already clears the pool route goes to the gates while its idea is still
+being improved toward the regular line. "Success" is decided later, by the held-out years.
 The program owns every budget and stop; the LLM proposes inside them. A child must differ
 from its parent by exactly the change it declares. A hypothesis closes with a verdict that
 Memory B keeps and that updates the priors it cited.
 """
 
 import random
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -54,6 +58,7 @@ from alpha_orchestrator.factory.models import (
     Verdict,
 )
 from alpha_orchestrator.factory.scheduler import Simulator
+from alpha_orchestrator.factory.semantic import Matcher
 from alpha_orchestrator.factory.util import utc_now
 from alpha_orchestrator.factory.validate import check, signature
 from alpha_orchestrator.factory.vocab import Vocabulary
@@ -62,11 +67,9 @@ TRUNCATION = 0.08  # accepted by the platform on 1,000+ of this account's simula
 MAX_DECAY = 512  # the platform's largest decay
 FIELD_DRAWS = 20  # datasets tried per new hypothesis before giving up for now
 DESCRIPTION_CHARS = 500
-LABEL_TO_VERDICT = {
-    "idea_supported": Verdict.SUPPORTED,
-    "idea_failed": Verdict.IDEA_FAILED,
-    "implementation_failed": Verdict.IMPLEMENTATION_FAILED,
-}
+# A simulation that failed for one of these reasons says nothing about its expression.
+LOST = ("result lost", "child result unavailable", "no result returned", "Please try again")
+CALL = re.compile(r"\b([a-z][a-z0-9_]*)\s*\(")
 SCANNER_FILE = "alpha总表.csv"  # the template scanner's master table
 SCANNER_COLUMNS = ("地区", "数据集", "公式")  # region, dataset, formula
 
@@ -124,6 +127,18 @@ def scanner_shapes(folder: str, region: str, dataset: str, vocab: Vocabulary) ->
     return out
 
 
+def is_lost(sim: SimulationORM) -> bool:
+    """Failed without a result, for a reason that has nothing to do with the expression."""
+    return sim.status == SimStatus.FAILED and any(x in (sim.error or "") for x in LOST)
+
+
+def has_window(expression: str, vocab: Vocabulary) -> bool:
+    try:
+        return bool(tree.windows(tree.parse(expression), vocab))
+    except ValueError:
+        return False
+
+
 class Factory:
     def __init__(
         self,
@@ -141,6 +156,16 @@ class Factory:
         self.rng = rng or random.Random()
         self.may_open = may_open
         self._scanner: dict[tuple[str, str], set[str]] = {}
+        self.matcher = Matcher(config.memory.embedding_model, config.memory.embedding_cache)
+        chars = config.llm.notes_chars
+        text = vocab.language_notes[:chars] if chars else vocab.language_notes
+        self._language = {"language_notes": text, "operators": meta.definitions}
+        gone = sorted(set(CALL.findall(text.lower())) - meta.operators) if meta.operators else []
+        if gone:
+            self._language["not_available"] = {
+                "rule": "the notes mention these, but they are not operators here: never use them",
+                "names": gone,
+            }
         self.crowded: set[str] = set()
         self.rules = ""
         self.lessons: list[str] = []
@@ -268,7 +293,9 @@ class Factory:
             hid = h.id
             tags = memory.tags_of(h)
             records = memory.retrieve_records(s, tags, self.config.memory, exclude={hid})
-            priors = memory.retrieve_priors(s, tags, self.config.memory)
+            priors = memory.retrieve_priors(
+                s, memory.field_text(h), self.config.memory, self.matcher
+            )
             payload = {
                 "field": sampler.field_view(pick.field),
                 "dataset": {
@@ -328,7 +355,7 @@ class Factory:
                 d = sampler.choose_dataset(s, self.config, self.rng, skip, regions)
                 if d is None:
                     return None
-                has_fields = bool(sampler.dataset_fields(s, d))
+                has_fields = catalog.fields_fresh(s, d)
                 key = (d.region, d.dataset_id)
             if not has_fields:
                 catalog.load_fields(self.api, self.ledger, d)
@@ -361,16 +388,11 @@ class Factory:
 
     def _slot_view(self, slot: Any) -> dict[str, Any]:
         max_ops, max_fields = slots.limits(slot, self.config)
-        sc = self.config.search
         view: dict[str, Any] = {
             "name": slot.name,
             "max_operators": max_ops,
             "max_fields": max_fields,
         }
-        if slot.outside_pool:
-            view["must_exceed"] = (
-                f"more than {sc.max_operators} operators or more than {sc.max_fields} fields"
-            )
         if slot.datasets > 1:
             view["second_dataset"] = (
                 "the claim must use at least one field from 'second_dataset_candidates'"
@@ -407,7 +429,7 @@ class Factory:
         return out
 
     def _hypothesis_view(self, h: HypothesisORM) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": f"H{h.id}",
             "field": h.field_id,
             "field_description": h.field_description[:300],
@@ -420,6 +442,12 @@ class Factory:
             "dataset_category": h.category,
             "region": h.region,
         }
+        if (h.state or {}).get("flipped") == "unexplained":
+            out["note"] = (
+                "the results were stable in the direction opposite to the claim, so the program "
+                "reversed the signal: follow 'direction', not the direction in the claim"
+            )
+        return out
 
     def _limits(self, h: HypothesisORM, count: int) -> dict[str, Any]:
         sc = self.config.search
@@ -432,11 +460,6 @@ class Factory:
             "max_operators": max_ops,
             "max_fields": max_fields,
         }
-        if slot.outside_pool:
-            out["must_exceed"] = (
-                f"more than {sc.max_operators} operators or more than {sc.max_fields} fields "
-                "(otherwise the platform routes it to another kind of alpha)"
-            )
         second = h.state.get("second_dataset") or {}
         if second:
             out["second_dataset"] = (
@@ -462,7 +485,7 @@ class Factory:
     def _context(self, s: Session, h: HypothesisORM) -> tuple[dict[str, Any], dict[str, list[str]]]:
         tags = memory.tags_of(h)
         records = memory.retrieve_records(s, tags, self.config.memory, exclude={h.id})
-        priors = memory.retrieve_priors(s, tags, self.config.memory)
+        priors = memory.retrieve_priors(s, memory.field_text(h), self.config.memory, self.matcher)
         return (
             {
                 "records": [memory.record_view(r) for r in records],
@@ -504,7 +527,6 @@ class Factory:
             windows=sc.windows,
             max_operators=max_ops,
             max_fields=max_fields,
-            outside_pool=(sc.max_operators, sc.max_fields) if slot.outside_pool else None,
         )
         issues = list(v.issues)
         if v.node is not None:
@@ -535,6 +557,27 @@ class Factory:
                 issues.append("already tried in this hypothesis")
         return v, issues
 
+    def _mend(self, h: HypothesisORM, expression: str, with_family: bool) -> str:
+        """Two slips the program repairs itself instead of rejecting the expression: a bare
+        VECTOR field gets the averaging reducer, and a sign against the hypothesis is turned."""
+        fields = self._allowed_fields(h, with_family)
+        prefix = self.vocab.vector_reducer_prefix
+        try:
+            if prefix:
+                offered = sorted(o for o in self.meta.operators if o.startswith(prefix))
+                reducer = f"{prefix}avg" if f"{prefix}avg" in offered else next(iter(offered), "")
+                vectors = {f for f, t in fields.items() if t == "VECTOR"}
+                if reducer and vectors:
+                    expression = tree.reduce_vectors(expression, vectors, prefix, reducer)
+            node = tree.parse(expression)
+            used = tree.names(node) & set(fields)
+            fid = h.field_id if h.field_id in used else next(iter(sorted(used)), "")
+            if fid and tree.alignment(node, self.vocab, fid, h.direction) == "opposite":
+                expression = tree.negate(expression, self.vocab)
+        except ValueError:
+            pass  # does not parse: _vet says so
+        return expression
+
     def expressions(self, hid: int, count: int) -> int:
         """(b): ask for `count` expressions (one more ask with the errors when some are
         invalid); queue the valid ones as round `h.round + 1`."""
@@ -557,8 +600,7 @@ class Factory:
                     "hypothesis": self._hypothesis_view(h),
                     "fields": fields,
                     "grouping_identifiers": sorted(self.vocab.grouping_fields),
-                    "operators": self.meta.definitions,
-                    "language_notes": self.vocab.language_notes[: self.config.llm.notes_chars],
+                    **self._language,
                     "limits": self._limits(h, count - queued),
                     "rejected_before": rejected,
                     **ctx,
@@ -585,11 +627,12 @@ class Factory:
                 assert h is not None
                 round_no = h.round + 1
                 for item in out.expressions[: count - queued]:
-                    v, issues = self._vet(s, h, item.expression, with_family=False)
+                    expression = self._mend(h, item.expression, with_family=False)
+                    v, issues = self._vet(s, h, expression, with_family=False)
                     e = self._store_expression(
                         s,
                         h,
-                        item.expression,
+                        expression,
                         v,
                         issues,
                         round_no,
@@ -653,7 +696,11 @@ class Factory:
             e.valid, e.rejection = False, "hypothesis budget spent"
             return False
         fp = fingerprint(e.expression, settings)
-        if s.scalar(select(SimulationORM.id).where(SimulationORM.fingerprint == fp)):
+        same = s.scalar(select(SimulationORM).where(SimulationORM.fingerprint == fp))
+        if same is not None and is_lost(same):
+            same.fingerprint = f"lost-{same.id}-{fp}"[:64]  # never measured: test it again
+            s.flush()
+        elif same is not None:
             e.valid, e.rejection = False, "identical simulation exists"
             return False
         s.add(
@@ -679,7 +726,7 @@ class Factory:
             .where(ExpressionORM.hypothesis_id == hid)
             .order_by(SimulationORM.id)
         )
-        # robustness runs belong to the gate, not to the search
+        # the larger-company runs of 2026-12-14 to 12-30 were not part of the search
         return [(e, x) for e, x in s.execute(stmt) if not gates.is_robust_run(x)]
 
     @staticmethod
@@ -697,151 +744,114 @@ class Factory:
             "train_returns": sim.train_returns,
             "train_margin": sim.train_margin,
             "error": sim.error,
-            **(
-                {"robustness": sim.gate_note}
-                if sim.gate_note.startswith(("robustness", gates.ROBUST_FAILED))
-                else {}
-            ),
         }
 
     def step(self, hid: int) -> None:
-        """All simulations of the current round are back: diagnose, apply the stopping
-        rule, then decide."""
+        """All simulations of the current round are back: the program judges the idea from
+        the training numbers, applies the stopping rule, then asks for one change."""
         sc = self.config.search
-        gates.mark_train(self.ledger, self.config, self.vocab.robust_universe)
+        if self._rerun_lost(hid):
+            return
+        gates.mark_train(self.api, self.ledger, self.config)
         with self.ledger.session() as s:
             h = s.get(HypothesisORM, hid)
             assert h is not None
             if h.status != HStatus.OPEN:
                 return
-            if gates.robust_pending(s, hid):
-                return  # a robustness run was just queued: decide when it is back
             rows = self._rows(s, hid)
             resume = not rows and h.round == 0 and bool(h.claim)
             if not rows and not resume:
                 self._close(hid, Verdict.INVALID, "nothing was simulated", s=s)
                 return
         if resume:  # the LLM stopped between the hypothesis and its expressions
-            self.expressions(hid, self.config.search.first_round)
+            self.expressions(hid, sc.first_round)
             return
+        done = [(e, x) for e, x in rows if x.status == SimStatus.DONE]
+        if not done:
+            self._close(hid, Verdict.IMPLEMENTATION_FAILED, "every simulation failed")
+            return
+        right, turned = self._judge(done)
+        best = max((x.train_sharpe or 0.0 for _, x in done), default=0.0)
         with self.ledger.session() as s:
             h = s.get(HypothesisORM, hid)
             assert h is not None
-            done = [(e, x) for e, x in rows if x.status == SimStatus.DONE]
-            usable = [(e, x) for e, x in done if not gates.suspicious(x, sc)]
-            current = [(e, x) for e, x in rows if e.round == h.round]
-            before = h.best_train_sharpe
-            best = max((x.train_sharpe or 0.0 for _, x in usable), default=0.0)
-            worst = min((x.train_sharpe or 0.0 for _, x in usable), default=0.0)
+            gain = best - h.best_train_sharpe
             h.best_train_sharpe = best
-            gain = best - before
             h.dry_rounds = 0 if (h.round == 1 or gain >= sc.min_gain) else h.dry_rounds + 1
-            passed = any(x.train_pass for _, x in rows)
-            band = prompts.TURNOVER_BANDS.get(h.turnover_band, (0.0, 1.0))
-            checks = {
-                "noise_line": sc.first_gate,
-                "best_train_sharpe": round(best, 3),
-                "cleared_noise_line": best >= sc.first_gate,
-                "sign": (
-                    "as predicted"
-                    if best >= sc.first_gate
-                    else "opposite to prediction" if worst <= -sc.first_gate else "no clear signal"
-                ),
-                "turnover_in_expected_band": {
-                    str(e.id): (band[0] <= (x.train_turnover or 0.0) <= band[1])
-                    for e, x in current
-                    if x.status == SimStatus.DONE
-                },
-                "failed_simulations": sum(1 for _, x in current if x.status == SimStatus.FAILED),
-            }
-            ctx, retrieved = self._context(s, h)
-            diag_payload = {
-                "hypothesis": self._hypothesis_view(h),
-                "round": h.round,
-                "results": [self._result_view(e, x) for e, x in current],
-                "best_so_far": [
-                    self._result_view(e, x)
-                    for e, x in sorted(usable, key=lambda r: -(r[1].train_sharpe or 0.0))[:3]
-                ],
-                "checks": checks,
-                **ctx,
-            }
-        if passed:
-            self._close(hid, Verdict.SUPPORTED, "an expression passed the train gate")
-            return
-        try:
-            diag, _ = self.llm.ask(
-                prompts.DIAGNOSIS,
-                prompts.DiagnosisOut,
-                diag_payload,
-                hypothesis_id=hid,
-                retrieved=retrieved,
-            )
-            label, why = diag.label, diag.reason
-        except LLMInvalid:
-            label, why = (
-                "idea_supported" if best >= sc.first_gate else "idea_failed",
-                "no valid diagnosis; label set by the program from the noise line",
-            )
-        with self.ledger.session() as s:
-            h = s.get(HypothesisORM, hid)
-            assert h is not None
-            h.state = {**h.state, "label": label, "diagnosis": why}
+            flipped = bool((h.state or {}).get("flipped"))
             budget_left = h.sims_budget - h.sims_used
-            impl_retry_used = bool(h.state.get("impl_retry_used"))
-            can_revise = h.parent_id is None and sc.max_revisions > 0
-        # ---- program stopping rules ----
-        allowed: list[str] = ["mutate", "drop"]
-        children = min(sc.children, budget_left)
-        stop = ""
-        if budget_left <= 0:
-            stop = "simulation budget spent"
-        elif h.round == 1 and best < sc.first_gate:
-            if worst <= -sc.first_gate and can_revise:
-                allowed = ["revise", "drop"]
-            elif label == "implementation_failed" and not impl_retry_used:
-                children = min(sc.impl_retry, budget_left)
-                with self.ledger.session() as s:
-                    hh = s.get(HypothesisORM, hid)
-                    assert hh is not None
-                    hh.state = {**hh.state, "impl_retry_used": True}
-            else:
-                stop = f"best train Sharpe {best:.2f} below the round-1 gate {sc.first_gate}"
-        elif h.round > sc.max_rounds:
-            stop = f"{sc.max_rounds} improvement rounds done"
-        elif h.dry_rounds >= sc.dry_rounds and best < sc.near_miss:
-            stop = f"{h.dry_rounds} rounds without a gain of {sc.min_gain}"
-        if stop:
-            record_program_decision(
-                self.ledger, hid, "decision", {"action": "drop", "reason": stop}, {"label": label}
+            band = prompts.TURNOVER_BANDS.get(h.turnover_band, (0.0, 1.0))
+            finished = any(
+                x.train_pass and gates.train_pass(x, h.region, self.config.gates) for _, x in right
             )
-            self._close(hid, LABEL_TO_VERDICT[label], f"{stop}; {why}"[:500], lesson=why)
+            others = [
+                f
+                for f, t in (h.state.get("family_types") or {}).items()
+                if f != h.field_id and t == h.field_type and f not in self.crowded
+            ]
+        if not right:
+            if turned and not flipped and budget_left > 0:
+                if not self._flip(hid, turned[0][0].id):
+                    self._close(hid, Verdict.IDEA_FAILED, "reversed, but already simulated")
+                return
+            why = (
+                f"best train Sharpe {best:.2f}, line {sc.first_gate}"
+                if best < sc.first_gate
+                else f"train Sharpe {best:.2f}, but fewer than {sc.years_min} positive years"
+            )
+            self._drop(hid, Verdict.IDEA_FAILED, why)
             return
-        if can_revise and "revise" not in allowed and label == "idea_failed":
-            allowed.append("revise")
+        if finished:
+            self._close(hid, Verdict.SUPPORTED, "an expression passed the regular train line")
+            return
+        # ---- the idea holds, the expression is not there yet: stopping rules ----
         with self.ledger.session() as s:
             h = s.get(HypothesisORM, hid)
             assert h is not None
-            parents = sorted(usable, key=lambda r: -(r[1].train_sharpe or 0.0))[:3]
-            fix = None
-            if parents and "mutate" in allowed:
-                tried = {e.mutation for e, _ in rows if e.mutation}
-                top = parents[0][1]
-                fix = fixes.for_train(
-                    top, h.region, self.config.gates, tried, band, gates.robust_failed(top)
-                )
-        if fix is not None and fix.decay is not None and children > 0:
+            stop = ""
+            if budget_left <= 0:
+                stop = "simulation budget spent"
+            elif h.round > sc.max_rounds:
+                stop = f"{sc.max_rounds} improvement rounds done"
+            elif h.dry_rounds >= sc.dry_rounds and best < sc.near_miss:
+                stop = f"{h.dry_rounds} rounds without a gain of {sc.min_gain}"
+        if stop:
+            self._drop(hid, Verdict.SUPPORTED, stop)
+            return
+        children = min(sc.children, budget_left)
+        parents = right[:3]
+        top_e, top = parents[0]
+        fix = fixes.for_train(
+            top,
+            top.region,
+            self.config.gates,
+            {e.mutation for e, _ in rows if e.mutation},
+            band,
+            has_window(top_e.expression, self.vocab),
+            bool(others),
+        )
+        if fix is not None and fix.decay is not None:
             # a setting fix needs no LLM: the program makes the child itself
-            if self._program_child(hid, parents[0][0].id, fix, label):
+            if self._program_child(hid, top_e.id, fix):
                 return
             fix = None
+        if fix is None:
+            self._drop(hid, Verdict.SUPPORTED, "every change in the fix table was tried")
+            return
         with self.ledger.session() as s:
             h = s.get(HypothesisORM, hid)
             assert h is not None
+            ctx, retrieved = self._context(s, h)
+            years = h.state.get("years") or {}
             payload = {
                 "hypothesis": self._hypothesis_view(h),
-                "diagnosis": {"label": label, "reason": why},
-                "allowed_actions": allowed,
+                "idea": {
+                    "verdict": "the idea holds; the expression is not good enough yet",
+                    "positive_train_years": {
+                        str(e.id): years.get(str(x.id), [0])[0] for e, x in parents
+                    },
+                },
+                "allowed_actions": ["mutate", "drop"],
                 "parents": [self._result_view(e, x) for e, x in parents],
                 "history": [self._result_view(e, x) for e, x in rows][-12:],
                 "fields": [
@@ -853,22 +863,21 @@ class Factory:
                     for f, t in self._allowed_fields(h, True).items()
                 ],
                 "grouping_identifiers": sorted(self.vocab.grouping_fields),
-                "operators": self.meta.definitions,
+                **self._language,
                 "setting_options": {
                     "decay": [0, 2, 5, 10, 21],
                     "neutralization": self.meta.neutralizations(h.region),
                 },
                 "limits": self._limits(h, children),
                 "budget_left": budget_left,
-                **ctx,
-            }
-            if fix is not None:
-                payload["required_fix"] = {
+                "required_fix": {
                     "failure": fix.failure,
                     "change": fix.change,
                     "instruction": fix.instruction,
                     "rule": "every child must make exactly this kind of change",
-                }
+                },
+                **ctx,
+            }
         try:
             dec, did = self.llm.ask(
                 prompts.DECISION,
@@ -878,38 +887,156 @@ class Factory:
                 retrieved=retrieved,
             )
         except LLMInvalid as exc:
-            self._close(hid, LABEL_TO_VERDICT[label], f"no valid decision: {exc}"[:500])
+            self._close(hid, Verdict.SUPPORTED, f"no valid decision: {exc}"[:500])
             return
-        action = dec.action if dec.action in allowed else "drop"
-        if action != dec.action:
-            record_program_decision(
-                self.ledger,
-                hid,
-                "decision",
-                {"action": "drop", "reason": f"'{dec.action}' not allowed here", "overrides": did},
-            )
-        if action == "drop":
-            self._close(hid, LABEL_TO_VERDICT[label], dec.reason, lesson=dec.lesson)
-        elif action == "revise":
-            self._revise(hid, dec, did)
+        if dec.action == "drop":
+            self._close(hid, Verdict.SUPPORTED, dec.reason, lesson=dec.lesson)
         elif self._mutate(hid, dec, did, {e.id for e, _ in parents}, children, fix) == 0:
-            self._close(hid, LABEL_TO_VERDICT[label], "no valid child", lesson=dec.lesson)
+            self._close(hid, Verdict.SUPPORTED, "no valid child", lesson=dec.lesson)
 
-    def _program_child(self, hid: int, parent_id: int, fix: fixes.Fix, label: str) -> bool:
-        """Apply a setting fix from the table: same expression, new decay."""
+    def _judge(
+        self, done: list[tuple[ExpressionORM, SimulationORM]]
+    ) -> tuple[
+        list[tuple[ExpressionORM, SimulationORM]], list[tuple[ExpressionORM, SimulationORM]]
+    ]:
+        """(expressions that show the idea holds, expressions that show it is reversed),
+        strongest first: the total train Sharpe past the line AND enough training years of
+        that sign. One strong year is not enough."""
+        sc = self.config.search
+        right, turned = [], []
+        for e, x in done:
+            sharpe = x.train_sharpe or 0.0
+            if abs(sharpe) < sc.first_gate:
+                continue
+            up, down = gates.train_years(self.api, self.ledger, x.id)
+            if sharpe > 0 and up >= sc.years_min:
+                right.append((e, x))
+            elif sharpe < 0 and down >= sc.years_min:
+                turned.append((e, x))
+        right.sort(key=lambda r: -(r[1].train_sharpe or 0.0))
+        turned.sort(key=lambda r: r[1].train_sharpe or 0.0)
+        return right, turned
+
+    def _drop(self, hid: int, verdict: str, why: str) -> None:
+        record_program_decision(
+            self.ledger, hid, "decision", {"action": "drop", "reason": why}, {"verdict": verdict}
+        )
+        self._close(hid, verdict, why)
+
+    def _rerun_lost(self, hid: int) -> int:
+        """Queue once more the simulations whose result the platform lost."""
+        n = 0
+        with self.ledger.session() as s:
+            h = s.get(HypothesisORM, hid)
+            assert h is not None
+            again = list(h.state.get("rerun") or [])
+            for x in s.scalars(select(SimulationORM).where(SimulationORM.hypothesis_id == hid)):
+                if is_lost(x) and x.id not in again and not gates.is_robust_run(x):
+                    x.status, x.error, x.batch_id = SimStatus.QUEUED, None, None
+                    x.completed_at = None
+                    again.append(x.id)
+                    n += 1
+            if n:
+                h.state = {**h.state, "rerun": again}
+        if n:
+            self.ledger.log("lost_simulations_rerun", hypothesis=hid, count=n)
+        return n
+
+    def _flip(self, hid: int, parent_id: int) -> bool:
+        """A stable relation in the opposite direction: the program reverses the strongest
+        expression. The held-out years judge it; its reason is written after that."""
         did = record_program_decision(
             self.ledger,
             hid,
             "decision",
-            {"action": "mutate", "change": "setting", "decay": fix.decay, "reason": fix.failure},
-            {"label": label, "fix": fix.instruction},
+            {"action": "flip", "reason": "stable in the opposite direction"},
+            {"expression": parent_id},
         )
         with self.ledger.session() as s:
             h = s.get(HypothesisORM, hid)
             parent = s.get(ExpressionORM, parent_id)
             psim = s.scalar(select(SimulationORM).where(SimulationORM.expression_id == parent_id))
             assert h is not None and parent is not None and psim is not None
-            settings = {**psim.settings, "decay": fix.decay}
+            expression = tree.negate(parent.expression, self.vocab)
+            h.direction = -h.direction
+            h.state = {**h.state, "flipped": "unexplained"}
+            v, _ = self._vet(s, h, expression, with_family=True)
+            e = self._store_expression(
+                s,
+                h,
+                expression,
+                v,
+                [],
+                h.round + 1,
+                "mutation",
+                "flip",
+                "the program reversed a stable signal of the opposite sign",
+                did,
+                parent.id,
+            )
+            if not self._queue(s, h, e, dict(psim.settings)):
+                return False
+            h.round += 1
+        self.ledger.log("hypothesis_reversed", hypothesis=hid, expression=parent_id)
+        return True
+
+    def explain(self, hid: int) -> bool:
+        """Ask for the reason of a reversed idea that cleared the held-out years. The model
+        is told the direction, never a held-out number. False when it could not be asked."""
+        with self.ledger.session() as s:
+            h = s.get(HypothesisORM, hid)
+            assert h is not None
+            if h.state.get("flipped") != "unexplained":
+                return True
+            ctx, retrieved = self._context(s, h)
+            view = self._hypothesis_view(h)
+            view["first_claim"] = view.pop("claim")
+            payload = {"hypothesis": view, "direction": view["direction"], **ctx}
+        try:
+            out, _ = self.llm.ask(
+                prompts.REASON,
+                prompts.ReasonOut,
+                payload,
+                hypothesis_id=hid,
+                retrieved=retrieved,
+            )
+        except (LLMInvalid, LLMUnavailable, CostCapReached) as exc:
+            self.ledger.log("reason_not_written", hypothesis=hid, error=str(exc)[:200])
+            return False
+        with self.ledger.session() as s:
+            h = s.get(HypothesisORM, hid)
+            assert h is not None
+            h.state = {**h.state, "flipped": "explained", "first_claim": h.claim}
+            h.claim, h.falsifier = out.claim, out.falsifier
+        return True
+
+    def _program_child(self, hid: int, parent_id: int, fix: fixes.Fix) -> bool:
+        """Apply a setting fix from the table: same expression, new decay."""
+        did = record_program_decision(
+            self.ledger,
+            hid,
+            "decision",
+            {"action": "mutate", "change": "setting", "decay": fix.decay, "reason": fix.failure},
+            {"fix": fix.instruction},
+        )
+        with self.ledger.session() as s:
+            h = s.get(HypothesisORM, hid)
+            parent = s.get(ExpressionORM, parent_id)
+            psim = s.scalar(select(SimulationORM).where(SimulationORM.expression_id == parent_id))
+            assert h is not None and parent is not None and psim is not None
+            assert fix.decay is not None
+            decay = fix.decay
+            settings = {**psim.settings, "decay": decay}
+            while s.scalar(  # an earlier round already tried this one: go one step further
+                select(SimulationORM.id).where(
+                    SimulationORM.fingerprint == fingerprint(parent.expression, settings)
+                )
+            ):
+                further = fixes.next_decay(decay)
+                if further is None:
+                    return False
+                decay = further
+                settings = {**psim.settings, "decay": decay}
             v, _ = self._vet(s, h, parent.expression, with_family=True)
             e = self._store_expression(
                 s,
@@ -966,7 +1093,7 @@ class Factory:
                     )
                     continue
                 settings = dict(psim.settings)
-                expression = m.expression
+                expression = self._mend(h, m.expression, with_family=True)
                 issues: list[str] = []
                 if fix is not None and m.change != fix.change:
                     issues.append(
@@ -990,7 +1117,12 @@ class Factory:
                     v, vet_issues = self._vet(s, h, expression, with_family=True)
                     issues += vet_issues
                     if v.node is not None:
-                        actual = tree.change_type(tree.parse(parent.expression), v.node, family)
+                        groups = self.vocab.grouping_fields | {
+                            f for f, t in self._allowed_fields(h, True).items() if t == "GROUP"
+                        }
+                        actual = tree.change_type(
+                            tree.parse(parent.expression), v.node, family, groups
+                        )
                         declared = m.change
                         if actual == "same":
                             issues.append("identical to its parent")
@@ -1018,43 +1150,6 @@ class Factory:
                 h.round = round_no
         return queued
 
-    def _revise(self, hid: int, dec: prompts.DecisionOut, did: int) -> None:
-        r = dec.revision
-        assert r is not None
-        with self.ledger.session() as s:
-            old = s.get(HypothesisORM, hid)
-            assert old is not None
-            new = HypothesisORM(
-                parent_id=old.id,
-                region=old.region,
-                delay=old.delay,
-                universe=old.universe,
-                dataset_id=old.dataset_id,
-                dataset_name=old.dataset_name,
-                category=old.category,
-                field_id=old.field_id,
-                field_type=old.field_type,
-                field_description=old.field_description,
-                claim=r.claim,
-                direction=1 if r.direction == "higher_value_higher_return" else -1,
-                hypothesis_type=r.hypothesis_type,
-                holding_days=r.holding_days,
-                turnover_band=r.turnover_band,
-                falsifier=r.falsifier,
-                helper_fields=list(old.helper_fields),
-                sims_budget=self.config.search.revision_budget,
-                state={k: old.state.get(k) for k in ("family", "helpers", "family_types")},
-            )
-            s.add(new)
-            s.flush()
-            new.tags = memory.tags_of(new)
-            new_id = new.id
-        self._close(
-            hid, Verdict.IDEA_FAILED, f"revised into H{new_id}: {dec.reason}", lesson=dec.lesson
-        )
-        self.ledger.log("hypothesis_revised", old=hid, new=new_id, decision=did)
-        self.expressions(new_id, self.config.search.first_round)
-
     # ======================= platform retry =======================
     def retry_platform_failures(self) -> int:
         """An alpha that passed the train and test gates but failed a platform check is
@@ -1070,6 +1165,7 @@ class Factory:
                 if (h.state or {}).get("platform_failure")
                 and not h.state.get("retried")
                 and not h.state.get("retry_of")
+                and not self._in_review(s, h.id)
             ]
         with self.ledger.session() as s:
             themes = sampler.current_theme_regions(s)
@@ -1123,6 +1219,7 @@ class Factory:
                                 "helpers",
                                 "family_types",
                                 "second_dataset",
+                                "flipped",
                             )
                         },
                         "retry_of": {
@@ -1142,6 +1239,18 @@ class Factory:
             self.expressions(new_id, self.config.search.first_round)
             n += 1
         return n
+
+    @staticmethod
+    def _in_review(s: Session, hid: int) -> bool:
+        """Did another expression of this hypothesis already get through?"""
+        return (
+            s.scalar(
+                select(SimulationORM.id).where(
+                    SimulationORM.hypothesis_id == hid, SimulationORM.review != Review.NONE
+                )
+            )
+            is not None
+        )
 
     # ======================= closing =======================
     def _close(
@@ -1165,22 +1274,48 @@ class Factory:
         ):
             s.delete(sim)  # never simulated: nothing spent, nothing to keep
             h.sims_used -= 1
-        changed = memory.update_priors(s, h)
-        self.ledger.log("hypothesis_closed", hypothesis=hid, verdict=verdict, priors=changed)
+        if verdict == Verdict.SUPPORTED:
+            h.state = {**(h.state or {}), "settle": True}
+            self._settle(s, h)
+        else:
+            memory.update_priors(s, h)
+        self.ledger.log("hypothesis_closed", hypothesis=hid, verdict=h.verdict)
 
-    def promote_passed(self) -> int:
-        """Hypotheses whose expression was stored for review become 'passed'."""
+    @staticmethod
+    def _settle(s: Session, h: HypothesisORM) -> bool:
+        """The final verdict of a promising idea, from the held-out years: passed when one
+        expression held up there, failed when every one sent there did not. An idea whose
+        expressions never got that far stays promising. False while one is still waiting."""
+        sent = list(
+            s.scalars(
+                select(SimulationORM).where(
+                    SimulationORM.hypothesis_id == h.id, SimulationORM.train_pass.is_(True)
+                )
+            )
+        )
+        if any(x.oos_pass for x in sent):
+            h.verdict = Verdict.PASSED
+        elif any(x.oos_pass is None for x in sent):
+            return False
+        elif sent:
+            h.verdict = Verdict.IDEA_FAILED
+            h.lesson = "promising on the training years but it did not hold up afterwards"
+        h.state = {**(h.state or {}), "settle": False}
+        memory.update_priors(s, h)
+        return True
+
+    def settle(self) -> int:
+        """Give every closed, promising idea its final verdict once the gate has judged it."""
         n = 0
         with self.ledger.session() as s:
-            for sim in s.scalars(
-                select(SimulationORM).where(
-                    SimulationORM.review.in_([Review.PENDING, Review.SUBMITTED])
+            for h in s.scalars(
+                select(HypothesisORM).where(
+                    HypothesisORM.status == HStatus.CLOSED,
+                    HypothesisORM.verdict == Verdict.SUPPORTED,
                 )
             ):
-                h = s.get(HypothesisORM, sim.hypothesis_id)
-                if h is not None and h.verdict != Verdict.PASSED:
-                    h.verdict = Verdict.PASSED
-                    n += 1
+                if (h.state or {}).get("settle"):
+                    n += int(self._settle(s, h))
         return n
 
 
@@ -1258,9 +1393,11 @@ def run(
         stats = simulator.run(config.budget.chunk, deadline=deadline)
         report.simulations += stats.completed
         report.failed += stats.failed
-        report.stored += gates.evaluate(api, ledger, config, selfcorr)
+        report.stored += gates.evaluate(
+            api, ledger, config, selfcorr, explain=None if llm_stopped else factory.explain
+        )
         report.submitted += gates.auto_submit(api, ledger, config)
-        factory.promote_passed()
+        factory.settle()
         factory.refresh_notes()
         if on_progress is not None:
             on_progress("running")

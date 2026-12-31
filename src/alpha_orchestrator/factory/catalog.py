@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from alpha_orchestrator.brain.api import BrainAPI
@@ -21,6 +21,7 @@ from alpha_orchestrator.factory.vocab import Vocabulary
 
 MIN_DATASET_FIELDS = 3  # a dataset with fewer fields offers nothing to sample
 STALE_HOURS = 20.0  # refresh once per day
+FIELDS_STALE = timedelta(days=7)  # a dataset's field list is read again after a week
 
 
 def pick_universe(region: str, offered: list[str], preferred: Mapping[str, str]) -> str | None:
@@ -99,6 +100,14 @@ def refresh(api: BrainAPI, ledger: Ledger, config: FactoryConfig, vocab: Vocabul
         rows = api.datasets(region, config.policy.delay, universe)
         with ledger.session() as s:
             n = upsert_datasets(s, rows, region, config.policy.delay, universe)
+            if n:  # one universe per region: rows of an earlier choice are not drawn again
+                s.execute(
+                    delete(CatalogORM).where(
+                        CatalogORM.region == region,
+                        CatalogORM.delay == config.policy.delay,
+                        CatalogORM.universe != universe,
+                    )
+                )
         ledger.log("catalog", region=region, universe=universe, datasets=n)
         total += n
     return total
@@ -115,6 +124,24 @@ def is_stale(ledger: Ledger, now: datetime | None = None) -> bool:
     if last.tzinfo is None:
         last = last.replace(tzinfo=UTC)
     return (now or datetime.now(UTC)) - last > timedelta(hours=STALE_HOURS)
+
+
+def fields_fresh(s: Session, d: CatalogORM, now: datetime | None = None) -> bool:
+    """Were this dataset's fields read within the last week?"""
+    last = s.scalar(
+        select(func.max(CatalogORM.refreshed_at)).where(
+            CatalogORM.kind == "field",
+            CatalogORM.region == d.region,
+            CatalogORM.delay == d.delay,
+            CatalogORM.universe == d.universe,
+            CatalogORM.dataset_id == d.dataset_id,
+        )
+    )
+    if last is None:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - last <= FIELDS_STALE
 
 
 def load_fields(api: BrainAPI, ledger: Ledger, dataset: CatalogORM) -> int:

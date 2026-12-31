@@ -160,7 +160,6 @@ def static_issues(
         windows=tuple(limits.get("windows") or ()),
         max_operators=int(limits.get("max_operators") or pool[0]),
         max_fields=int(limits.get("max_fields") or pool[1]),
-        outside_pool=pool if "must_exceed" in limits else None,
     )
     issues = list(v.issues)
     if v.node is None:

@@ -5,9 +5,11 @@ streak of round-1 misses); then a Thompson draw over all datasets. Each dataset'
 comes from Beta(1 + cleared, 1 + missed) of its (category, region): how often past
 hypotheses on that kind of data cleared the round-1 gate.
 
-Field: coverage at least the floor, no identifier/date fields, one field per family of
-similar fields, a family not hypothesised on yet, and preferably one few alphas use
-(official docs, "Understanding simulation limits").
+Field: coverage at least the floor, no identifier/date fields, no labels (currency codes,
+group numbers: useful for grouping, not as a signal), one field per family of similar
+fields, a family not hypothesised on yet. Every such field has the same chance: until
+2026-12-30 only the 10 least-used were drawn, but within one dataset the less-used half
+reached the round-1 gate less often (11% of 832) than the more-used half (16% of 832).
 """
 
 import random
@@ -28,6 +30,7 @@ from alpha_orchestrator.factory.models import (
     HypothesisORM,
     Review,
     SimulationORM,
+    Verdict,
 )
 from alpha_orchestrator.factory.util import utc_now
 
@@ -37,8 +40,17 @@ TECHNICAL = re.compile(
     r"|domain names?|url|urls|website|web site|web address|email)\b",
     re.IGNORECASE,
 )
+# Labels name a currency, a group or a status; their size means nothing. A rank *within* a
+# group is a signal and stays.
+LABEL = re.compile(
+    r"\b(currency codes?|iso currency|currency \(iso\)|currency in which|currency code"
+    r"|cluster (?:assignment |membership )?labels?|cluster (?:assignment|membership|ids?)"
+    r"|integer label|categorical"
+    r"|(?:country|exchange|sector|industry|classification|status) codes?)\b|^base currency$",
+    re.IGNORECASE,
+)
+LABEL_ID = re.compile(r"(ccy|crncy|currency)(_(iso|code))*(_[a-z]*\d*)?$", re.IGNORECASE)
 FIELD_TYPES = ("MATRIX", "VECTOR")  # a grouping field is not a signal on its own
-UNTAPPED_POOL = 10  # draw among the 10 least-used eligible fields
 THEME_DAYS = 7  # a platform check older than this says nothing about this month's pool themes
 HELPERS_SHOWN = 20  # other fields offered as helpers (one per family)
 
@@ -58,6 +70,11 @@ def family_key(field_id: str) -> str:
 
 def _key(row: CatalogORM | HypothesisORM) -> tuple[str, str]:
     return row.region, row.dataset_id
+
+
+def is_label(f: CatalogORM) -> bool:
+    """A currency code, group number or status code: for grouping, never a signal."""
+    return bool(LABEL.search(f.description or "") or LABEL_ID.search(f.field_id))
 
 
 def dataset_status(s: Session, config: FactoryConfig, region: str, dataset_id: str) -> str:
@@ -121,10 +138,17 @@ def _current(s: Session, config: FactoryConfig) -> CatalogORM | None:
 
 
 def arm_counts(s: Session, config: FactoryConfig) -> dict[tuple[str, str], tuple[int, int]]:
-    """(cleared, missed) round 1, per (category, region), over closed hypotheses."""
+    """(cleared, missed) round 1, per (category, region), over closed hypotheses. Harness
+    batches carry no Sharpe and invalid hypotheses were never tested: neither counts."""
     cleared: Counter[tuple[str, str]] = Counter()
     missed: Counter[tuple[str, str]] = Counter()
-    for h in s.scalars(select(HypothesisORM).where(HypothesisORM.status == HStatus.CLOSED)):
+    for h in s.scalars(
+        select(HypothesisORM).where(
+            HypothesisORM.status == HStatus.CLOSED,
+            HypothesisORM.source != "harness",
+            HypothesisORM.verdict != Verdict.INVALID,
+        )
+    ):
         arm = ((h.category or "").lower(), h.region)
         if h.best_train_sharpe >= config.search.first_gate:
             cleared[arm] += 1
@@ -188,11 +212,12 @@ def current_theme_regions(s: Session, now: datetime | None = None) -> set[str]:
 
 
 def eligible(f: CatalogORM, config: FactoryConfig) -> bool:
-    """Coverage floor, signal-bearing type, not a technical field."""
+    """Coverage floor, signal-bearing type, not a technical field or a label."""
     return (
         f.field_type in FIELD_TYPES
         and f.coverage >= config.search.min_field_coverage
         and not TECHNICAL.search(f"{f.field_id.replace('_', ' ')} {f.description}")
+        and not is_label(f)
     )
 
 
@@ -254,7 +279,7 @@ def choose_field(
     rng: random.Random,
     exclude: set[str] | None = None,
 ) -> Pick | None:
-    """A field of an unused family, drawn among the least-used eligible ones. Fields in
+    """A field of an unused family, every eligible family equally likely. Fields in
     `exclude` (the crowded list) are never drawn or offered as helpers."""
     exclude = exclude or set()
     fields = [f for f in dataset_fields(s, d) if f.field_id not in exclude]
@@ -275,11 +300,11 @@ def choose_field(
             continue
         ok = [f for f in members if eligible(f, config)]
         if ok:
-            candidates.append(min(ok, key=lambda f: (f.alpha_count, -f.coverage, f.field_id)))
+            candidates.append(min(ok, key=lambda f: (-f.coverage, f.field_id)))
     if not candidates:
         return None
-    candidates.sort(key=lambda f: (f.alpha_count, -f.coverage, f.field_id))
-    field = rng.choice(candidates[:UNTAPPED_POOL])
+    candidates.sort(key=lambda f: f.field_id)
+    field = rng.choice(candidates)
     fam = family_key(field.field_id)
     helpers = [
         members[0]

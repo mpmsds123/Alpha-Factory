@@ -40,8 +40,8 @@ class HStatus:
 class Verdict:
     """How a hypothesis ended. Memory B and prior updates read this."""
 
-    PASSED = "passed"  # an expression passed every gate and was stored for review
-    SUPPORTED = "supported"  # signal as predicted, but no expression reached the gates
+    PASSED = "passed"  # success: an expression held up in the held-out years
+    SUPPORTED = "supported"  # promising: holds on the training years, not proven after them
     IDEA_FAILED = "idea_failed"  # the claim did not hold
     IMPLEMENTATION_FAILED = "implementation_failed"  # the claim was never tested properly
     BUDGET = "budget"  # stopped by the program's budget or stopping rule

@@ -29,6 +29,9 @@ dev = [
   "types-PyYAML>=6.0",
 ]
 
+# Literature matched by meaning, on this computer; without it words are compared instead.
+meaning = ["fastembed>=0.4"]
+
 [project.scripts]
 alpha-factory = "alpha_orchestrator.factory.cli:app"
 
@@ -79,3 +82,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 python_version = "3.11"
 strict = true
 packages = ["alpha_orchestrator"]
+
+[[tool.mypy.overrides]]
+module = "fastembed.*"  # optional, see [project.optional-dependencies] meaning
+ignore_missing_imports = true

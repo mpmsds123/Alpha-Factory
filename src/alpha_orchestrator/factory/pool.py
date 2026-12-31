@@ -18,6 +18,7 @@ Idea / Rationale template of at least 100 characters; `description` writes one f
 hypothesis.
 """
 
+import re
 from typing import Any
 
 POOL_CORRELATION = "POWER_POOL_CORRELATION"
@@ -50,6 +51,9 @@ NOT_A_TEST = frozenset(
     {"MATCHES_PYRAMID", THEMES, "MATCHES_COMPETITION", "OSMOSIS_ALLOCATION", POOL_CORRELATION}
 )
 MIN_DESCRIPTION = 100
+OFF_THEME = "off theme"
+NO_THEME = "a pure pool alpha must match a current pool theme"
+THEME_ONLY = frozenset({OFF_THEME, NO_THEME})
 
 
 def _pool_themes(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -97,11 +101,11 @@ def verdict(checks: list[dict[str, Any]]) -> tuple[bool | None, str]:
         if not themes:
             if pending:
                 return None, "theme match not computed yet"
-            return False, "a pure pool alpha must match a current pool theme"
+            return False, NO_THEME
         if any(c.get("result") == "PENDING" for c in themes):
             return None, "theme match not computed yet"
         if not any(c.get("result") == "PASS" for c in themes):
-            hard.append("off theme")
+            hard.append(OFF_THEME)
     if pool[0].get("result") != "PASS":
         hard.append(f"{POOL_CORRELATION}={pool[0].get('result')}")
     if hard:
@@ -109,17 +113,21 @@ def verdict(checks: list[dict[str, Any]]) -> tuple[bool | None, str]:
     return True, "pure pool (daily pool quota)" if pure else "pool and regular"
 
 
-def description(claim: str, field_description: str, falsifier: str, holding_days: int) -> str:
-    """The Idea / Rationale text the platform asks for, built from the hypothesis."""
+def description(
+    claim: str, field_description: str, falsifier: str, holding_days: int, expression: str
+) -> str:
+    """The Idea / Rationale text the platform asks for, built from the hypothesis and the
+    expression that is really submitted."""
+    calls = list(dict.fromkeys(re.findall(r"([A-Za-z_]\w*)\s*\(", expression)))
+    used = f"it applies {', '.join(calls)}" if calls else "it uses the field as it is"
     data = field_description.strip().rstrip(".") or "the field named in the hypothesis"
     text = "\n".join(
         [
             f"Idea: {claim.strip()}",
             f"Rationale for data used: {data}. The hypothesis expects the effect to play out "
             f"over about {holding_days} trading days.",
-            "Rationale for operators used: the operators fill gaps, normalise the field over "
-            "time and rank it across stocks, so each stock is compared with its peers rather "
-            "than with its own scale. The idea would be wrong if: "
+            f"Rationale for operators used: the signal is {expression.strip()}; {used}, to turn "
+            "the field into a position that follows the idea. The idea would be wrong if: "
             f"{falsifier.strip().rstrip('.') or 'the backtest showed no relation'}.",
         ]
     )

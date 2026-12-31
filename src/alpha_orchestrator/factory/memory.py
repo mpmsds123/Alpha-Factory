@@ -1,8 +1,9 @@
 """Memory A (priors from documents) and Memory B (one record per hypothesis).
 
-Similarity is the program's: explicit tags (dataset category, region, field type,
-hypothesis type) with fixed weights, no embeddings. What was retrieved for a decision is
-returned as ids so the decision log can show it.
+Records are matched by explicit tags (dataset category, region, field type, hypothesis
+type) with fixed weights. Priors are matched by meaning: the claims closest to the field's
+description (semantic.py), whatever category they came from. What was retrieved for a
+decision is returned as ids so the decision log can show it.
 """
 
 import re
@@ -22,11 +23,12 @@ from alpha_orchestrator.factory.models import (
     PriorORM,
     Verdict,
 )
+from alpha_orchestrator.factory.semantic import Matcher
 from alpha_orchestrator.factory.util import utc_now
 
 TAG_KEYS = ("category", "region", "field_type", "hypothesis_type")
 UNKNOWN = {"", "unknown", None}
-POSITIVE = {Verdict.PASSED, Verdict.SUPPORTED}
+POSITIVE = {Verdict.PASSED}  # held up in the held-out years; "supported" is only promising
 NEGATIVE = {Verdict.IDEA_FAILED}
 FAILED = {Verdict.IDEA_FAILED, Verdict.IMPLEMENTATION_FAILED, Verdict.BUDGET}
 SCAN_LIMIT = 2000  # newest closed hypotheses considered per retrieval (bounds work)
@@ -71,7 +73,7 @@ def retrieve_records(
     rows = list(
         s.scalars(
             select(HypothesisORM)
-            .where(HypothesisORM.status == HStatus.CLOSED)
+            .where(HypothesisORM.status == HStatus.CLOSED, HypothesisORM.source != "harness")
             .order_by(HypothesisORM.id.desc())
             .limit(SCAN_LIMIT)
         )
@@ -100,31 +102,25 @@ def prior_view(p: PriorORM) -> dict[str, Any]:
     }
 
 
-def retrieve_priors(s: Session, tags: dict[str, Any], cfg: Memory) -> list[PriorORM]:
-    """Priors that apply to these tags (a prior with no tags applies everywhere), most
-    specific first, then most trusted."""
-    out = []
-    for p in s.scalars(select(PriorORM)):
-        cats = [c.lower() for c in (p.tags or {}).get("categories") or []]
-        types = list((p.tags or {}).get("hypothesis_types") or [])
-        if cats and tags.get("category") not in cats:
-            continue
-        if (
-            types
-            and tags.get("hypothesis_type") not in UNKNOWN
-            and tags.get("hypothesis_type") not in types
-        ):
-            continue
-        specific = bool(cats) + bool(types and tags.get("hypothesis_type") in types)
-        out.append((specific, p.confidence, p))
-    out.sort(key=lambda x: (-x[0], -x[1], x[2].id))
-    return [p for _, _, p in out[: cfg.k_priors]]
+def field_text(h: HypothesisORM) -> str:
+    """What the literature is matched against: the field, in words."""
+    return f"{h.field_id.replace('_', ' ')}. {h.field_description}".strip()
+
+
+def retrieve_priors(s: Session, text: str, cfg: Memory, matcher: Matcher) -> list[PriorORM]:
+    """The k priors closest in meaning to the text; the more trusted first when equal."""
+    rows = {p.id: p for p in s.scalars(select(PriorORM))}
+    if not rows or not text.strip():
+        return []
+    score = matcher.scores(text, {k: p.claim for k, p in rows.items()})
+    order = sorted(rows, key=lambda k: (-score[k], -rows[k].confidence, k))
+    return [rows[k] for k in order[: cfg.k_priors]]
 
 
 def update_priors(s: Session, h: HypothesisORM) -> list[int]:
     """When a hypothesis closes, every prior its decisions cited learns from the verdict:
-    supported or passed -> one success; idea failed -> one failure. Implementation
-    failures and budget stops say nothing about the claim and change nothing."""
+    passed the held-out years -> one success; idea failed -> one failure. "Supported" (not
+    settled yet), implementation failures and budget stops change nothing."""
     if h.verdict in POSITIVE:
         field = "a"
     elif h.verdict in NEGATIVE:

@@ -35,10 +35,10 @@ class Gates:
     turnover_min: float = 0.01  # "Greater than 1% and less than 70%"
     turnover_max: float = 0.70
     corr_max: float = 0.7  # self- and production-correlation "Less than 0.7"
-    # The platform's robust-universe check passes when the Sharpe there is at least this
-    # share of the alpha's own Sharpe ("ratio": 0.9 in every such check in the run database,
-    # 2026-12-14). The factory applies it to the training period of a larger-company run.
-    robust_ratio: float = 0.9
+    # The pool route has its own, lower line ("Sharpe of at least 1") and no fitness line.
+    pool_sharpe_min: float = 1.0
+    # Official exception: a correlated alpha is accepted when its Sharpe is 10% higher.
+    corr_sharpe_edge: float = 1.10
 
     def sharpe_line(self, region: str) -> float:
         """The Sharpe line for a region."""
@@ -66,18 +66,19 @@ class Search:
     min_gain: float = 0.35
     dry_rounds: int = 2  # two rounds in a row without min_gain end the search
     near_miss: float = 1.2  # one step from the line: keep going up to max_rounds
-    # A claim revised after seeing results is the easiest way to overfit: one revision,
-    # with half the budget, counted as its own hypothesis.
-    max_revisions: int = 1
+    # The one retry after a failed platform check gets half the budget.
     revision_budget: int = 6
-    impl_retry: int = 3  # extra simulations when round 1 is judged "implementation failed"
-    # Owner's decision (v7): above these the result is checked, never mined.
-    suspicious_sharpe: float = 3.0
-    suspicious_turnover: float = 0.70
+    # Owner, 2026-12-30: an idea holds when the total Sharpe reaches first_gate and at least
+    # 6 of the 8 training years are positive (luck does that 14% of the time, a true Sharpe
+    # of 1.0 88%); the mirror image means the direction is reversed.
+    years_min: int = 6
+    # Owner, 2026-12-30: above this the held-out years decide; the owner is told to look.
+    very_high_sharpe: float = 3.0
     # Out-of-sample gate on the 2-year test period. No-skill Sharpe on 2 years has spread
-    # 1/sqrt(2) = 0.71: noise clears 0.5 24% of the time; a real 1.58 alpha that loses 30%
-    # out of sample (1.1) clears it about 80% of the time.
-    oos_min_sharpe: float = 0.5
+    # 1/sqrt(2) = 0.71: noise clears 0.5 24% of the time and 1.0 8% of the time.
+    # Owner, 2026-12-30: 1.0 for the regular route, 0.5 for the pool route.
+    oos_min_sharpe: float = 1.0
+    oos_min_sharpe_pool: float = 0.5
     # Per dataset: 30 hypotheses x ~5 sims = ~150 sims (about 6 datasets a day); the forum
     # advises <= 8 submissions per dataset. 10 misses in a row at the round-1 gate: a
     # typical dataset (~20% of hypotheses clear it) does that 0.8^10 = 11% of the time.
@@ -97,13 +98,12 @@ class Search:
 class Slot:
     """One daily slot: a kind of alpha the factory aims to deliver each day.
 
-    The pool limits are Search.max_operators / max_fields. AlphaForge (forum post,
-    2026-11-14, its Lesson 61): a delay-1 alpha inside those limits is routed to the pool
-    whatever the request says, so every other slot must exceed them (more operators or
-    more fields)."""
+    The pool limits are Search.max_operators / max_fields. Until 2026-12-30 every other
+    slot had to exceed them; that rejected 2,178 short expressions and closed 364 ideas
+    untested, although a short expression can be submitted on the regular route."""
 
     name: str
-    outside_pool: bool = False  # must exceed the pool limits
+    outside_pool: bool = False  # may exceed the pool limits, and opens in any region
     datasets: int = 1  # 2 = must also use a field from a second dataset
     max_operators: int = 0  # 0 = the pool limit (Search.max_operators)
     max_fields: int = 0  # 0 = the pool limit (Search.max_fields)
@@ -205,6 +205,7 @@ class LLMConfig:
             "expression": "deepseek-flash",
             "diagnosis": "deepseek-flash",
             "decision": "deepseek-flash",
+            "reason": "deepseek-flash",
             "prior_seed": "deepseek-flash",
             "seeds": "deepseek-v4-pro",  # the article: stronger models write better seeds
         }
@@ -215,6 +216,7 @@ class LLMConfig:
             "expression": 1500,
             "diagnosis": 800,
             "decision": 1000,
+            "reason": 800,
             "prior_seed": 1500,
             "seeds": 8000,
         }
@@ -222,9 +224,9 @@ class LLMConfig:
     temperature: float = 0.4
     timeout_s: float = 120.0
     thinking: bool = False  # keeps bounded JSON output from being consumed by reasoning
-    # The private language notes are ~33k characters (~15k tokens); sending them whole on
-    # every expression call would cost more than the rest of the prompt. First 6,000 only.
-    notes_chars: int = 6000
+    # 0 = the private language notes whole. The old 6,000-character cut left out two thirds
+    # of the operator document and all of the second one.
+    notes_chars: int = 0
     # Provider's official price page (api-docs.deepseek.com/quick_start/pricing, read
     # 2026-11-12): USD per 1M tokens [input cache miss, output] at PEAK; off-peak is half.
     # Peak hours: 01-04 and 06-10 UTC, Monday-Friday.
@@ -240,7 +242,9 @@ class LLMConfig:
 @dataclass
 class Memory:
     k_records: int = 5  # experience records shown per decision
-    k_priors: int = 5  # priors shown per decision
+    k_priors: int = 5  # priors shown per decision: the closest in meaning to the field
+    embedding_model: str = "BAAI/bge-small-en-v1.5"  # runs on this computer (semantic.py)
+    embedding_cache: str = "~/.alpha_factory/embeddings.json"
     # Same kind of data and same kind of idea matter most; field type and region less.
     weights: dict[str, int] = field(
         default_factory=lambda: {

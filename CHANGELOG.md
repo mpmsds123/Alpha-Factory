@@ -7,6 +7,27 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2026-12-30 (audit)
+
+- Ran. An audit of the 10 steps and 5 gates against the code, the official rules and the run
+  database. The rules below were chosen by the owner one by one.
+- Found. 98% of the diagnoses equalled "train Sharpe reached 1.0". 306 ideas were recorded as
+  supported, 219 of them without reaching the regular train line. The revision step asked for
+  a better version of nothing 176 times. The retry after a platform failure passed 0 of 55.
+- Changed, choosing: label fields (currency, group codes) are for grouping only; every untried
+  family has the same chance; literature is matched by content; full operator notes, with the
+  names that do not exist here listed.
+- Changed, judging: the program judges the idea (train Sharpe 1.0 and 6 of 8 years); a stable
+  reversed idea is flipped once and gets its reason after the held-out years; no diagnosis
+  call and no "revise"; a wrong sign or a bare vector field is repaired, not rejected; a lost
+  simulation is run once more.
+- Changed, gates: regular and pool route by numbers and size; held-out line 1.0 and 0.5; Sharpe
+  above 3 is kept and marked; the factory's own larger-company run is removed; a submitted
+  alpha beaten by 10% Sharpe does not block; a platform PASS without a value counts.
+- Changed, records: success means the held-out years held up; `memory relabel` applies that to
+  old ideas; an alpha already submitted is recorded, not sent again.
+- Open. Not live. Confidence rebuilt from totals only, since old yearly results were not kept.
+
 ## 2026-12-25 (face check)
 
 - Found. A face-check page left open by one run was shown again by the next: the 12-25 run

@@ -14,7 +14,7 @@ from alpha_orchestrator.factory.models import (
 from tests.factory.platform import FakeAPI
 
 CFG = FactoryConfig()
-GOOD = {"train_sharpe": 1.8, "train_fitness": 1.2, "train_turnover": 0.2, "test_sharpe": 0.9}
+GOOD = {"train_sharpe": 1.8, "train_fitness": 1.2, "train_turnover": 0.2, "test_sharpe": 1.1}
 
 
 def _add(ledger: Ledger, n: int = 0, region: str = "R1", **kw: Any) -> int:
@@ -59,21 +59,50 @@ def test_train_gate_uses_official_numbers() -> None:
     assert not gates.train_pass(SimulationORM(), "R1", CFG.gates)
 
 
-def test_oos_and_suspicious() -> None:
-    assert gates.oos_pass(SimulationORM(**GOOD), CFG.search)
-    assert not gates.oos_pass(SimulationORM(**{**GOOD, "test_sharpe": 0.3}), CFG.search)
-    assert not gates.oos_pass(SimulationORM(**{**GOOD, "test_sharpe": None}), CFG.search)
-    neg = SimulationORM(train_sharpe=-1.8, test_sharpe=-0.9)
-    assert gates.oos_pass(neg, CFG.search)
-    assert gates.suspicious(SimulationORM(train_sharpe=3.5), CFG.search)
-    assert gates.suspicious(SimulationORM(train_turnover=0.9), CFG.search)
+def _sim(**kw: Any) -> SimulationORM:
+    return SimulationORM(region="R1", **{**GOOD, **kw})
+
+
+def test_two_lines_on_the_training_years() -> None:
+    assert gates.routes(_sim(), "R1", CFG, small=True) == ("regular", "pool")
+    assert gates.routes(_sim(), "R1", CFG, small=False) == ("regular",)
+    # the pool route needs Sharpe 1.0 and says nothing about fitness
+    middle = _sim(train_sharpe=1.2, train_fitness=0.4)
+    assert gates.routes(middle, "R1", CFG, small=True) == ("pool",)
+    assert gates.routes(middle, "R1", CFG, small=False) == ()
+    assert gates.routes(_sim(train_sharpe=0.99), "R1", CFG, small=True) == ()
+    assert gates.routes(_sim(train_turnover=0.8), "R1", CFG, small=True) == ()
+
+
+def test_two_lines_on_the_held_out_years() -> None:
+    assert gates.lane(_sim(), CFG, small=True) == "regular"
+    assert gates.lane(_sim(test_sharpe=0.7), CFG, small=True) == "pool"
+    assert gates.lane(_sim(test_sharpe=0.7), CFG, small=False) == ""
+    assert gates.lane(_sim(test_sharpe=0.4), CFG, small=True) == ""
+    assert gates.lane(_sim(test_sharpe=None), CFG, small=True) == ""
+    assert gates.very_high(_sim(train_sharpe=3.5), CFG.search)
+    assert not gates.very_high(_sim(), CFG.search)
+
+
+def test_most_training_years_must_be_positive() -> None:
+    ledger = Ledger("sqlite://")
+    api = FakeAPI()
+    lucky, steady = _add(ledger, 0), _add(ledger, 1)
+    api.years["A0"] = [9.0, 8.0, 7.0, 6.0, 5.0, -0.1, -0.1, -0.1]
+    api.years["A1"] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -0.1, -0.1]
+    assert gates.mark_train(api, ledger, CFG) == 1  # type: ignore[arg-type]
+    assert _get(ledger, lucky).gate_note == "years: only 5 training years positive"
+    assert not _get(ledger, lucky).train_pass and _get(ledger, steady).train_pass
+    assert gates.train_years(api, ledger, steady) == (6, 2)  # type: ignore[arg-type]
+    api.years["A1"] = []
+    assert gates.train_years(api, ledger, steady) == (6, 2)  # type: ignore[arg-type]  # kept
 
 
 def test_evaluate_runs_the_gate_sequence() -> None:
     ledger = Ledger("sqlite://")
     api = FakeAPI()
     good = _add(ledger, 0)
-    weak = _add(ledger, 1, train_sharpe=1.0)
+    weak = _add(ledger, 1, train_sharpe=0.9)
     overfit = _add(ledger, 2, test_sharpe=0.1)
     crazy = _add(ledger, 3, train_sharpe=4.0)
     corr = _add(ledger, 4)
@@ -82,13 +111,13 @@ def test_evaluate_runs_the_gate_sequence() -> None:
     api.checks["A5"] = [{"name": "PROD_CORRELATION", "result": "PENDING"}]
     quota = _add(ledger, 6)
     api.checks["A6"] = [{"name": "REGULAR_SUBMISSION", "result": "FAIL"}]
-    assert gates.evaluate(api, ledger, CFG) == ["A0"]  # type: ignore[arg-type]
+    assert gates.evaluate(api, ledger, CFG) == ["A0", "A3"]  # type: ignore[arg-type]
     notes = {sid: _get(ledger, sid).gate_note for sid in (good, weak, overfit, crazy, corr)}
     assert notes == {
         good: "stored",
         weak: "train",
         overfit: "oos",
-        crazy: "suspicious",
+        crazy: "stored: very high Sharpe",  # kept, and the owner is told to look
         corr: "platform: SELF_CORRELATION,pool: no pool test",
     }
     assert _get(ledger, good).review == Review.PENDING
@@ -172,6 +201,8 @@ def test_approve_is_the_only_submit_path() -> None:
     assert not gates.approve(api, ledger, sid, CFG)  # type: ignore[arg-type]
     del api.checks["A0"]
     assert gates.approve(api, ledger, sid, CFG)  # type: ignore[arg-type]
+    description = str(api.properties["A0"]["description"])
+    assert "the signal is" in description
     assert api.submitted == ["A0"] and _get(ledger, sid).review == Review.SUBMITTED
     other = _add(ledger, 1)
     gates.evaluate(api, ledger, CFG)  # type: ignore[arg-type]
@@ -201,7 +232,8 @@ def test_pool_route_verdicts() -> None:
     broken = [*POOL_OK, {"name": "CONCENTRATED_WEIGHT", "result": "FAIL"}]
     assert pool.verdict(broken) == (False, "CONCENTRATED_WEIGHT")
     assert pool.verdict([]) == (False, "no pool test")
-    text = pool.description("Late filers drift down.", "Filing delay in days.", "", 5)
+    text = pool.description("Late filers drift down.", "Filing delay in days.", "", 5, "order(x)")
+    assert "order(x)" in text and "applies order" in text  # the real expression
     assert text.startswith("Idea: Late filers") and len(text) >= pool.MIN_DESCRIPTION
     assert "Rationale for data used:" in text and "Rationale for operators used:" in text
 
@@ -227,83 +259,71 @@ def test_warning_does_not_block_the_regular_route() -> None:
     assert not gates.platform_pass([*ok, {"name": "X", "result": "PENDING"}], 0.7)
 
 
-# ---------- robustness run (train gate, second half) ----------
-ROBUST = {"R1": "BIG"}
+def test_a_platform_pass_counts_without_a_correlation_value() -> None:
+    """No submitted alpha to compare with: the platform answers PASS and no number."""
+    checks: list[dict[str, Any]] = [
+        {"name": "SELF_CORRELATION", "result": "PASS"},
+        {"name": "PROD_CORRELATION", "result": "PASS", "value": 0.75},  # its 10% exception
+    ]
+    assert gates.platform_pass(checks, 0.7)
+    checks[1]["result"] = "WARNING"
+    assert not gates.platform_pass(checks, 0.7)
 
 
-def _robust_sim(ledger: Ledger, **kw: Any) -> int:
-    sid = _add(ledger, 90, **kw)
-    with ledger.session() as s:
-        sim = s.get(SimulationORM, sid)
-        assert sim is not None
-        sim.settings = {"region": "R1", "universe": "ALLCAPS", "decay": 0}
-        sim.expression = "x"
-    return sid
-
-
-def _finish_run(ledger: Ledger, original: int, status: str, sharpe: float | None) -> int:
-    with ledger.session() as s:
-        sim = s.get(SimulationORM, original)
-        assert sim is not None
-        run_id = int(sim.gate_note.removeprefix(gates.ROBUST_PENDING))
-        run = s.get(SimulationORM, run_id)
-        assert run is not None
-        run.status, run.train_sharpe = status, sharpe
-        return run_id
-
-
-def test_numbers_passing_queue_one_robustness_run() -> None:
+def test_pool_only_alpha_waits_for_a_theme_and_is_not_blamed() -> None:
     ledger = Ledger("sqlite://")
-    sid = _robust_sim(ledger)
-    assert gates.mark_train(ledger, CFG, ROBUST) == 0
+    api = FakeAPI()
+    sid = _add(ledger, 0, train_sharpe=1.2, train_fitness=0.5)
+    api.checks["A0"] = [
+        {"name": "LOW_SHARPE", "result": "FAIL"},
+        *POOL_OK[1:3],
+        {**POOL_OK[3], "result": "WARNING"},
+    ]
+    now = datetime(2026, 12, 30, tzinfo=UTC)
+    assert gates.evaluate(api, ledger, CFG, now=now) == []  # type: ignore[arg-type]
     sim = _get(ledger, sid)
-    assert not sim.train_pass and sim.gate_note.startswith(gates.ROBUST_PENDING)
+    assert sim.checks_pass is None
+    assert gates.waiting(sim.gate_note) == (now, now + timedelta(days=7))
     with ledger.session() as s:
-        assert gates.robust_pending(s, sim.hypothesis_id)
-    run = _get(ledger, int(sim.gate_note.removeprefix(gates.ROBUST_PENDING)))
-    assert run.status == SimStatus.QUEUED and gates.is_robust_run(run)
-    assert run.settings == {"region": "R1", "universe": "BIG", "decay": 0}
-    assert run.expression_id == sim.expression_id and run.fingerprint != sim.fingerprint
-    # nothing changes while the run is out, and the run itself is never a candidate
-    assert gates.mark_train(ledger, CFG, ROBUST) == 0
-    assert not _get(ledger, run.id).train_pass
+        h = s.get(HypothesisORM, sim.hypothesis_id)
+        assert h is not None and "platform_failure" not in h.state
+    api.checks["A0"] = [{"name": "LOW_SHARPE", "result": "FAIL"}, *POOL_OK[1:]]
+    later = now + timedelta(days=7)
+    assert gates.evaluate(api, ledger, CFG, now=later) == ["A0"]  # type: ignore[arg-type]
 
 
-def test_robustness_run_keeping_the_ratio_passes() -> None:
+def test_an_already_submitted_alpha_is_recorded_not_sent_again() -> None:
     ledger = Ledger("sqlite://")
-    sid = _robust_sim(ledger)
-    gates.mark_train(ledger, CFG, ROBUST)
-    _finish_run(ledger, sid, SimStatus.DONE, 1.65)  # 1.65 >= 0.9 x 1.8 = 1.62
-    assert gates.mark_train(ledger, CFG, ROBUST) == 1
-    sim = _get(ledger, sid)
-    assert sim.train_pass and sim.gate_note == "robustness passed: 1.65 >= 1.62"
+    api = FakeAPI()
+    sid = _add(ledger, 0)
+    gates.evaluate(api, ledger, CFG)  # type: ignore[arg-type]
+    api.alphas["A0"] = {"stage": "OS", "dateSubmitted": "2026-12-06T00:02:27-05:00"}
+    assert gates.approve(api, ledger, sid, CFG)  # type: ignore[arg-type]
+    assert api.submitted == [] and _get(ledger, sid).review == Review.SUBMITTED
+    assert ledger.events("already_submitted")
 
 
-def test_robustness_run_falling_short_fails_and_asks_for_the_robust_fix() -> None:
+def test_the_old_larger_company_run_no_longer_holds_an_alpha() -> None:
     ledger = Ledger("sqlite://")
-    sid = _robust_sim(ledger)
-    gates.mark_train(ledger, CFG, ROBUST)
-    _finish_run(ledger, sid, SimStatus.DONE, 1.2)
-    assert gates.mark_train(ledger, CFG, ROBUST) == 0
-    sim = _get(ledger, sid)
-    assert not sim.train_pass and gates.robust_failed(sim)
-    assert sim.gate_note == "robustness: Sharpe 1.20 on BIG < 0.9 x 1.80"
+    api = FakeAPI()
+    sid = _add(ledger, 0, gate_note=gates.ROBUST_PENDING + "7")
+    assert gates.mark_train(api, ledger, CFG) == 1  # type: ignore[arg-type]
+    assert _get(ledger, sid).train_pass
     with ledger.session() as s:
-        assert not gates.robust_pending(s, sim.hypothesis_id)
+        assert len(list(s.query(SimulationORM))) == 1  # no extra simulation is queued
 
 
-def test_failed_robustness_run_or_no_robust_universe_keeps_the_old_gate() -> None:
+def test_reversed_idea_needs_its_reason_before_the_platform_check() -> None:
     ledger = Ledger("sqlite://")
-    sid = _robust_sim(ledger)
-    gates.mark_train(ledger, CFG, ROBUST)
-    _finish_run(ledger, sid, SimStatus.FAILED, None)
-    assert gates.mark_train(ledger, CFG, ROBUST) == 1
-    assert _get(ledger, sid).gate_note == "robustness run failed; not judged"
-    other = Ledger("sqlite://")
-    plain = _robust_sim(other)
-    assert gates.mark_train(other, CFG, {"R9": "BIG"}) == 1  # region without one
-    assert _get(other, plain).train_pass
-    same = Ledger("sqlite://")
-    sid2 = _robust_sim(same)
-    assert gates.mark_train(same, CFG, {"R1": "ALLCAPS"}) == 1  # already that universe
-    assert _get(same, sid2).train_pass
+    api = FakeAPI()
+    sid = _add(ledger, 0)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, _get(ledger, sid).hypothesis_id)
+        assert h is not None
+        h.state = {"flipped": "unexplained"}
+    assert gates.evaluate(api, ledger, CFG) == []  # type: ignore[arg-type]
+    assert _get(ledger, sid).oos_pass and _get(ledger, sid).checks_pass is None
+    asked: list[int] = []
+    explain = lambda hid: not asked.append(hid)  # noqa: E731
+    assert gates.evaluate(api, ledger, CFG, explain=explain) == ["A0"]  # type: ignore[arg-type]
+    assert len(asked) == 1 and gates.REVERSED in _get(ledger, sid).gate_note

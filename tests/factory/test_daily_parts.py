@@ -19,8 +19,8 @@ from alpha_orchestrator.factory.models import (
     SimStatus,
     SimulationORM,
 )
-from alpha_orchestrator.factory.validate import check, signature
-from tests.factory.fakes import OPERATORS, VOCAB
+from alpha_orchestrator.factory.validate import signature
+from tests.factory.fakes import OPERATORS
 from tests.factory.platform import FakeAPI
 from tests.factory.test_loop import HYP, LOW, MID, STEP, _expr, _factory, _field
 
@@ -57,7 +57,7 @@ def _stored(ledger: Ledger, slot: str, n: int, review: str = Review.PENDING) -> 
             train_sharpe=1.8,
             train_fitness=1.2,
             train_turnover=0.2,
-            test_sharpe=0.9,
+            test_sharpe=1.1,
             expression="x",
         )
         s.add(sim)
@@ -89,36 +89,26 @@ def test_slots_fill_empty_first_then_spare_then_stop() -> None:
         assert slots.stored_today(s, cfg) == {"pool": 2, "single_dataset": 1, "multi_dataset": 1}
 
 
-def test_pool_slot_comes_first_until_it_has_an_alpha() -> None:
+def test_slots_take_turns_while_none_has_an_alpha() -> None:
     cfg = FactoryConfig()
     ledger = Ledger("sqlite://")
     with ledger.session() as s:
-        for _ in range(3):  # open pool hypotheses do not hand the turn to the other slots
-            s.add(HypothesisORM(region="R1", dataset_id="d", claim="c", state={"slot": "pool"}))
+        s.add(HypothesisORM(region="R1", dataset_id="d", claim="c", state={"slot": "pool"}))
         s.flush()
         nxt = slots.next_slot(s, cfg)
-        assert nxt is not None and nxt.name == "pool"
+        assert nxt is not None and nxt.name == "single_dataset"
 
 
-def test_outside_pool_slot_needs_more_operators_or_fields() -> None:
-    small = "order(sig_a)"
-    kw: dict[str, Any] = {
-        "operators": set(OPERATORS),
-        "signatures": SIGS,
-        "fields": {"sig_a": "MATRIX"},
-        "vocab": VOCAB,
-        "windows": (5, 21),
-        "max_operators": 64,
-        "max_fields": 6,
-    }
-    assert check(small, **kw).ok
-    v = check(small, outside_pool=(8, 3), **kw)
-    assert not v.ok and "inside the pool limits" in v.issues[0]
-    big = "sig_a"
-    for i in range(9):
-        big = f"w_avg({big}, 5)" if i % 2 else f"order({big})"
-    assert check(big, outside_pool=(8, 3), **kw).ok
-    assert not check(big, **{**kw, "max_operators": 8}).ok
+def test_a_short_expression_is_fine_in_every_slot() -> None:
+    answers = {"hypothesis": [HYP], "expression": [lambda r: _expr(f"order({_field(r)})")]}
+    factory, ledger, _, seen = _factory(answers, lambda e, st: LOW)
+    with ledger.session() as s:
+        s.add(HypothesisORM(region="R1", dataset_id="d", claim="c", state={"slot": "pool"}))
+    hid = factory.open_new()
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and slots.slot_of(h) == "single_dataset" and h.sims_used == 1
+    assert all("must_exceed" not in r["input"].get("limits", {}) for r in seen)
 
 
 # ---------- fix table ----------
@@ -142,6 +132,13 @@ def test_fix_table_maps_each_failure_to_one_change() -> None:
     nxt = fixes.for_train(_sim(), "R1", g, {"window"})
     assert nxt is not None and nxt.change == "operator"
     assert fixes.for_train(_sim(), "R1", g, {"window", "operator", "field"}) is None
+    # an item the expression cannot take is skipped
+    flat = fixes.for_train(_sim(), "R1", g, set(), has_window=False)
+    assert flat is not None and flat.change == "operator"
+    alone = fixes.for_train(_sim(), "R1", g, {"window", "operator"}, has_family=False)
+    assert alone is None
+    still = fixes.for_train(_sim(train_turnover=0.005), "R1", g, set(), has_window=False)
+    assert still is not None and still.change == "operator"
     assert fixes.for_platform(["PROD_CORRELATION"]).change == "rewrite"
     assert fixes.for_platform(["CONCENTRATED_WEIGHT"]).change == "operator"
     assert "keep the claim" in fixes.for_platform(["SOMETHING_NEW"]).instruction
@@ -168,14 +165,13 @@ def test_setting_fix_is_applied_by_the_program_without_an_llm_decision() -> None
         sim = s.scalar(select(SimulationORM).where(SimulationORM.expression_id == child.id))
         assert sim is not None and sim.settings["decay"] == 2
     steps = [r["step"] for r in seen]
-    assert steps.count(STEP["diagnosis"]) == 1 and steps.count(STEP["decision"]) == 0
+    assert steps.count(STEP["diagnosis"]) == 0 and steps.count(STEP["decision"]) == 0
 
 
 def test_llm_child_must_make_the_table_change() -> None:
     answers = {
         "hypothesis": [HYP],
-        "expression": [lambda r: _expr(f"order({_field(r)})")],
-        "diagnosis": [{"label": "idea_supported", "reason": "the predicted sign shows up clearly"}],
+        "expression": [lambda r: _expr(f"w_avg({_field(r)}, 5)")],
         "decision": [
             lambda r: {
                 "action": "mutate",
@@ -185,7 +181,7 @@ def test_llm_child_must_make_the_table_change() -> None:
                     {
                         "parent": r["input"]["parents"][0]["expression_id"],
                         "change": "operator",
-                        "expression": f"flipit({r['input']['hypothesis']['field']})",
+                        "expression": f"w_chg({r['input']['hypothesis']['field']}, 5)",
                         "reason": "a different transform of the same input",
                     }
                 ],
@@ -275,7 +271,7 @@ def test_local_self_correlation_failure_blocks_the_platform_check(tmp_path: Path
         sim.train_pass = True
 
     class Close:
-        def max_with_submitted(self, alpha_id: str) -> tuple[float, str]:
+        def max_with_submitted(self, alpha_id: str, sharpe: float | None) -> tuple[float, str]:
             return 0.8, "S9"
 
     api = FakeAPI()
@@ -304,9 +300,12 @@ def test_prod_correlation_failure_crowds_fields_and_writes_a_lesson(tmp_path: Pa
             sim = s.get(SimulationORM, x)
             assert sim is not None
             sim.train_pass = True
+            e = s.get(ExpressionORM, sim.expression_id)
+            assert e is not None
+            e.operators = 9 if x == sid else 2
     api.checks["A7"] = api.checks["A8"] = checks
     gates.evaluate(api, ledger, cfg)  # type: ignore[arg-type]
-    # only the regular-route alpha crowds its fields; the pool route ignores that test
+    # only an alpha too large for the pool route crowds its fields; that route ignores the test
     assert guards.load_crowded(cfg) == {"sig_a"}
     assert [e["alpha"] for e in ledger.events("crowded_added")] == ["A8"]
     assert any("crowded list" in x for x in notes.recent_lessons(cfg.memory_dir))
@@ -360,7 +359,9 @@ def test_memory_files(tmp_path: Path) -> None:
     assert notes.add_lesson(md, "quota", "2026-11-25", "stopped on quota") == 1
     assert notes.add_lesson(md, "quota", "2026-11-25", "again") is None  # same key
     assert notes.add_lesson(md, "wasted", "2026-11-25", "two empty batches") == 2
-    assert notes.recent_lessons(md) == ["L1: stopped on quota", "L2: two empty batches"]
+    assert notes.add_lesson(md, "crowded", "f", "field f is crowded") == 3
+    # what went wrong with a run teaches nothing about an idea: only the last one is shown
+    assert notes.recent_lessons(md) == ["L3: field f is crowded"]
     notes.write_status(md, ["slot pool: 1 stored"])
     assert "slot pool" in (Path(md) / "STATUS.md").read_text()
     assert notes.rate_jumped(0.10, 0.20) and not notes.rate_jumped(0.18, 0.20)
@@ -370,7 +371,7 @@ def test_memory_files(tmp_path: Path) -> None:
 def test_rules_and_lessons_reach_the_llm() -> None:
     answers = {"hypothesis": [HYP], "expression": [lambda r: _expr(f"order({_field(r)})")]}
     factory, _, _, seen = _factory(answers, lambda e, st: LOW)
-    notes.add_lesson(factory.config.memory_dir, "quota", "d", "a lesson to remember")
+    notes.add_lesson(factory.config.memory_dir, "crowded", "d", "a lesson to remember")
     factory.refresh_notes()
     factory.open_new()
     assert all("Rules" in r["input"]["rules"] for r in seen)
@@ -448,7 +449,7 @@ def test_multi_dataset_slot_gets_and_must_use_a_second_dataset() -> None:
 def _theme_seen(ledger: Ledger, region: str) -> None:
     """A recent platform check that names a pool theme of `region`."""
     with ledger.session() as s:
-        h = HypothesisORM(region=region, dataset_id="t", claim="c")
+        h = HypothesisORM(region=region, dataset_id="t", claim="c", status=HStatus.CLOSED)
         s.add(h)
         s.flush()
         e = ExpressionORM(hypothesis_id=h.id, expression="t")
@@ -508,15 +509,28 @@ def test_fix_table_covers_robust_universe_japan_and_coverage() -> None:
     assert "backfill" in fixes.for_platform(["LOW_COVERAGE"]).instruction
 
 
-def test_robust_fix_only_when_the_numbers_pass() -> None:
-    from alpha_orchestrator.factory import fixes
-    from alpha_orchestrator.factory.config import FactoryConfig
-    from alpha_orchestrator.factory.models import SimulationORM
+def test_no_fix_asks_for_what_the_factory_would_reject() -> None:
+    """One alpha uses one dataset, and no size field is offered to group by."""
+    texts = [i for _, _, i in fixes.PLATFORM_FIXES]
+    assert not any("second dataset" in x or "different data" in x for x in texts)
+    assert not any("size group" in x or "added independent field" in x for x in texts)
+    assert "pool alpha" in fixes.for_platform(["pool: POWER_POOL_CORRELATION=FAIL"]).instruction
 
-    g = FactoryConfig().gates
-    good = SimulationORM(train_sharpe=1.8, train_fitness=1.2, train_turnover=0.2, settings={})
-    fix = fixes.for_train(good, "R1", g, set(), robust_failed=True)
-    assert fix is not None and "robust universe" in fix.instruction
-    weak = SimulationORM(train_sharpe=1.2, train_fitness=0.7, train_turnover=0.2, settings={})
-    fix = fixes.for_train(weak, "R1", g, set(), robust_failed=True)
-    assert fix is not None and fix.failure == "Sharpe below the line"
+
+def test_ten_percent_more_sharpe_beats_the_similarity_line(tmp_path: Path) -> None:
+    import random
+
+    rng = random.Random(3)
+    base = [rng.gauss(0, 1) for _ in range(300)]
+    near = [b + 0.2 * rng.gauss(0, 1) for b in base]
+
+    class WithSharpe(PnLAPI):
+        def alpha(self, alpha_id: str) -> dict[str, Any]:
+            return {"is": {"sharpe": 2.0}}
+
+    far = [rng.gauss(0, 1) for _ in range(300)]
+    api = WithSharpe({"C": _daily(base), "S1": _daily(near), "S2": _daily(far)})
+    sc = guards.SelfCorrelation(api, _cfg(tmp_path))
+    assert sc.max_with_submitted("C", 2.1)[1] == "S1"  # 5% better: still too similar
+    value, who = sc.max_with_submitted("C", 2.2)  # 10% better: only the distant one counts
+    assert who == "S2" and value is not None and value < 0.6

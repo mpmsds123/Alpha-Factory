@@ -1,14 +1,12 @@
 """The program's gates, in order: train -> out-of-sample -> platform checks -> review.
 
-train      official submission numbers, applied to the training period only; then, where
-           the region has a robust universe, the same expression is run once more on it
-           (test period still held out) and its train Sharpe must keep `robust_ratio` of
-           the original. The platform's own robustness checks cannot be used here: they
-           are computed on the whole IS, test period included.
-oos        the 2-year test period, which nothing upstream has seen
-platform   the platform's own checks on the whole IS (ladder, sub-universe, weight,
-           correlation); empty, pending or failing evidence never passes. An alpha of
-           the pool slot may instead pass by the pool route (pool.py).
+train      two lines on the training period: the official submission numbers (regular
+           route), or Sharpe 1.0 for an expression inside the pool limits (pool route).
+           Either way at least `years_min` training years must be positive.
+oos        the 2-year test period, which nothing upstream has seen: 1.0 for the regular
+           route, 0.5 for the pool route
+platform   the platform's own checks on the whole IS (ladder, sub-universe, robust
+           universe, weight, correlation); pending or failing evidence never passes
 review     stored for you; `review approve` submits it, or `auto_submit` when the
            owner has set submit_mode to "auto"
 
@@ -26,6 +24,7 @@ are asked once more (2026-12-12).
 
 import math
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -34,9 +33,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from alpha_orchestrator.brain.api import BrainAPI
-from alpha_orchestrator.factory import guards, notes, pool, slots
+from alpha_orchestrator.factory import guards, notes, pool
 from alpha_orchestrator.factory.config import FactoryConfig, Gates, Search
-from alpha_orchestrator.factory.ledger import Ledger, fingerprint
+from alpha_orchestrator.factory.ledger import Ledger
 from alpha_orchestrator.factory.models import (
     ExpressionORM,
     HypothesisORM,
@@ -53,10 +52,13 @@ RECHECK_SLOW = timedelta(days=1)
 GIVE_UP = timedelta(days=30)
 OLD_DROP = "platform never finished: "  # the 3-day drop before 2026-12-12
 _WAIT = re.compile(r"^waiting since (\S+), next (\S+): ")
-# The robustness run and its original point at each other through gate_note.
-ROBUST_PENDING = "robustness pending #"  # on the original, while its robustness run is out
-ROBUST_RUN = "robustness run of #"  # on the robustness run itself: never a candidate
-ROBUST_FAILED = "robustness: "  # on an original whose robustness run fell short
+# From 2026-12-14 to 12-30 the factory ran its own larger-company test. Its rows stay in the
+# database; these notes tell them apart. The platform's robust-universe check replaced it.
+ROBUST_PENDING = "robustness pending #"  # an original whose extra run was never judged
+ROBUST_RUN = "robustness run of #"  # the extra run itself: never a candidate
+VERY_HIGH = "very high Sharpe"  # shown to the owner with the stored alpha
+REVERSED = "direction reversed after the results"
+OFF_THEME_WAIT = timedelta(days=7)  # a pool alpha waits for a theme of its region
 
 
 def waiting(note: str) -> tuple[datetime, datetime] | None:
@@ -67,9 +69,11 @@ def waiting(note: str) -> tuple[datetime, datetime] | None:
     return datetime.fromisoformat(m.group(1)), datetime.fromisoformat(m.group(2))
 
 
-def wait_note(since: datetime, now: datetime, reason: str) -> str:
+def wait_note(since: datetime, now: datetime, reason: str, step: timedelta | None = None) -> str:
     """The gate_note of an alpha whose checks are not done: when to ask again."""
-    if now - since >= SLOW_AFTER:
+    if step is not None:
+        pass
+    elif now - since >= SLOW_AFTER:
         step = RECHECK_SLOW
     else:
         step = min(RECHECK_MAX, max(RECHECK_MIN, (now - since) / 2))
@@ -97,12 +101,9 @@ def reopen_dropped(ledger: Ledger) -> int:
     return n
 
 
-def suspicious(sim: SimulationORM, search: Search) -> bool:
-    """Too good or too fast to trust: checked, never mined further."""
-    return (
-        abs(sim.train_sharpe or 0.0) > search.suspicious_sharpe
-        or (sim.train_turnover or 0.0) > search.suspicious_turnover
-    )
+def very_high(sim: SimulationORM, search: Search) -> bool:
+    """So good that the owner should look twice before approving."""
+    return (sim.train_sharpe or 0.0) > search.very_high_sharpe
 
 
 def train_pass(sim: SimulationORM, region: str, gates: Gates) -> bool:
@@ -120,12 +121,72 @@ def train_pass(sim: SimulationORM, region: str, gates: Gates) -> bool:
     return ok
 
 
-def oos_pass(sim: SimulationORM, search: Search) -> bool:
-    """The test period must keep the train sign and at least the OOS line."""
-    if sim.test_sharpe is None or not math.isfinite(sim.test_sharpe):
-        return False
-    sign = 1.0 if (sim.train_sharpe or 0.0) >= 0 else -1.0
-    return sign * sim.test_sharpe >= search.oos_min_sharpe
+def routes(sim: SimulationORM, region: str, config: FactoryConfig, small: bool) -> tuple[str, ...]:
+    """The routes the training numbers open: "regular", "pool", both or none."""
+    g = config.gates
+    out = []
+    if train_pass(sim, region, g):
+        out.append("regular")
+    if (
+        small
+        and (sim.train_sharpe or 0.0) >= g.pool_sharpe_min
+        and g.turnover_min <= (sim.train_turnover or 0.0) <= g.turnover_max
+    ):
+        out.append("pool")
+    return tuple(out)
+
+
+def lane(sim: SimulationORM, config: FactoryConfig, small: bool) -> str:
+    """The best route whose held-out line the alpha also clears; '' when none."""
+    test = sim.test_sharpe
+    if test is None or not math.isfinite(test):
+        return ""
+    opened = routes(sim, sim.region, config, small)
+    for name, line in (
+        ("regular", config.search.oos_min_sharpe),
+        ("pool", config.search.oos_min_sharpe_pool),
+    ):
+        if name in opened and test >= line:
+            return name
+    return ""
+
+
+def is_small(s: Session, config: FactoryConfig, sim: SimulationORM) -> bool:
+    """Is the expression itself inside the pool limits (whatever slot it was made for)?"""
+    e = s.get(ExpressionORM, sim.expression_id)
+    sc = config.search
+    return (
+        e is not None and e.operators <= sc.max_operators and len(e.fields or []) <= sc.max_fields
+    )
+
+
+def train_years(api: BrainAPI, ledger: Ledger, sim_id: int) -> tuple[int, int]:
+    """(positive, negative) training years of a simulation, read once from the platform (no
+    simulation is spent) and kept on its hypothesis. Held-out years are never counted."""
+    with ledger.session() as s:
+        sim = s.get(SimulationORM, sim_id)
+        assert sim is not None
+        h = s.get(HypothesisORM, sim.hypothesis_id)
+        assert h is not None
+        known = (h.state or {}).get("years") or {}
+        if str(sim_id) in known:
+            up, down = known[str(sim_id)]
+            return int(up), int(down)
+        alpha_id, hid = sim.alpha_id, h.id
+    values = [
+        float(r["sharpe"])
+        for r in (api.yearly_stats(alpha_id) if alpha_id else [])
+        if str(r.get("stage")).upper() == "TRAIN" and isinstance(r.get("sharpe"), (int, float))
+    ]
+    got = sum(v > 0 for v in values), sum(v < 0 for v in values)
+    if not values:
+        ledger.log("no_yearly_results", simulation=sim_id, alpha=alpha_id)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None
+        years = {**((h.state or {}).get("years") or {}), str(sim_id): list(got)}
+        h.state = {**(h.state or {}), "years": years}
+    return got
 
 
 def _value(checks: list[dict[str, Any]], name: str) -> float | None:
@@ -136,15 +197,22 @@ def _value(checks: list[dict[str, Any]], name: str) -> float | None:
 
 
 def platform_pass(checks: list[dict[str, Any]], corr_max: float) -> bool:
-    """The regular route: no check FAIL or PENDING, and both correlations known and under
-    the line. A WARNING (e.g. a competition or theme match) does not block a submission."""
+    """The regular route: no check FAIL or PENDING, and both correlations passed or under
+    the line. The platform's own PASS counts even without a value (no alpha to compare with)
+    or above the line (its 10%-higher-Sharpe exception). A WARNING does not block."""
     if not checks or any(c.get("result") in ("FAIL", "PENDING") for c in checks):
         return False
     for name in CORRELATION_CHECKS:
+        if _result(checks, name) == "PASS":
+            continue
         v = _value(checks, name)
         if v is None or not math.isfinite(v) or v > corr_max:
             return False
     return True
+
+
+def _result(checks: list[dict[str, Any]], name: str) -> str:
+    return next((str(c.get("result")) for c in checks if c.get("name") == name), "")
 
 
 def quota_only(checks: list[dict[str, Any]]) -> bool:
@@ -158,116 +226,47 @@ def is_robust_run(sim: SimulationORM) -> bool:
     return sim.gate_note.startswith(ROBUST_RUN)
 
 
-def robust_failed(sim: SimulationORM) -> bool:
-    return sim.gate_note.startswith(ROBUST_FAILED)
-
-
-def _robust_settings(sim: SimulationORM, universe: str) -> dict[str, Any] | None:
-    settings = dict(sim.settings or {})
-    if not universe or settings.get("universe") == universe:
-        return None
-    settings["universe"] = universe
-    return settings
-
-
-def _queue_robust(s: Session, sim: SimulationORM, settings: dict[str, Any]) -> bool:
-    fp = fingerprint(sim.expression, settings)
-    if s.scalar(select(SimulationORM.id).where(SimulationORM.fingerprint == fp)):
-        return False  # the same run exists already (another hypothesis); judge without it
-    run = SimulationORM(
-        expression_id=sim.expression_id,
-        hypothesis_id=sim.hypothesis_id,
-        region=sim.region,
-        delay=sim.delay,
-        expression=sim.expression,
-        settings=settings,
-        fingerprint=fp,
-        priority=sim.priority + 1,  # its hypothesis is waiting on it
-        gate_note=f"{ROBUST_RUN}{sim.id}",
-    )
-    s.add(run)
-    s.flush()
-    sim.gate_note = f"{ROBUST_PENDING}{run.id}"
-    return True
-
-
-def _judge_robust(s: Session, sim: SimulationORM, gates: Gates) -> bool:
-    """Settle an original whose robustness run is back. True when it passed."""
-    run = s.get(SimulationORM, int(sim.gate_note[len(ROBUST_PENDING) :]))
-    if run is None or run.status not in (SimStatus.DONE, SimStatus.FAILED):
-        return False
-    own = sim.train_sharpe or 0.0
-    got = run.train_sharpe
-    if run.status == SimStatus.FAILED or got is None:
-        # no evidence either way: the original goes on as before the check existed
-        sim.gate_note, sim.train_pass = "robustness run failed; not judged", True
-        return True
-    line = gates.robust_ratio * own
-    if got >= line:
-        sim.gate_note, sim.train_pass = f"robustness passed: {got:.2f} >= {line:.2f}", True
-        return True
-    sim.gate_note = (
-        f"{ROBUST_FAILED}Sharpe {got:.2f} on {run.settings.get('universe')} "
-        f"< {gates.robust_ratio:g} x {own:.2f}"
-    )
-    return False
-
-
-def mark_train(ledger: Ledger, config: FactoryConfig, robust: dict[str, str] | None = None) -> int:
-    """Set train_pass on finished simulations; return how many newly passed. A
-    simulation that clears the numbers is first run once more on its region's robust
-    universe (`robust`, from the private vocabulary) and passes only when that run keeps
-    `robust_ratio` of its train Sharpe."""
-    if robust is None:
-        from alpha_orchestrator.factory.vocab import Vocabulary
-
-        robust = Vocabulary.load(config.private_dir).robust_universe
-    n = 0
+def mark_train(api: BrainAPI, ledger: Ledger, config: FactoryConfig) -> int:
+    """Set train_pass on finished simulations that open a route and whose training years
+    are mostly positive; return how many newly passed."""
     with ledger.session() as s:
-        rows = s.scalars(
+        for sim in s.scalars(
+            select(SimulationORM).where(SimulationORM.gate_note.startswith(ROBUST_PENDING))
+        ):
+            sim.gate_note = ""  # judged by the platform's own check from now on
+        s.flush()
+        todo = []
+        for sim in s.scalars(
             select(SimulationORM).where(
                 SimulationORM.status == SimStatus.DONE,
                 SimulationORM.oos_pass.is_(None),
                 SimulationORM.train_pass.is_(False),
                 SimulationORM.gate_note == "",
             )
-        )
-        for sim in list(rows):
-            if suspicious(sim, config.search):
-                sim.gate_note = "suspicious"
-            elif not train_pass(sim, sim.region, config.gates):
-                sim.gate_note = "train"
+        ):
+            if routes(sim, sim.region, config, is_small(s, config, sim)):
+                todo.append(sim.id)
             else:
-                settings = _robust_settings(sim, robust.get(sim.region, ""))
-                if settings is None or not _queue_robust(s, sim, settings):
-                    sim.train_pass = True
-                    n += 1
-        waiting_on = s.scalars(
-            select(SimulationORM).where(SimulationORM.gate_note.startswith(ROBUST_PENDING))
-        )
-        for sim in list(waiting_on):
-            n += _judge_robust(s, sim, config.gates)
+                sim.gate_note = "train"
+    n = 0
+    for sid in todo:
+        up, _ = train_years(api, ledger, sid)
+        with ledger.session() as s:
+            found = s.get(SimulationORM, sid)
+            assert found is not None
+            if up >= config.search.years_min:
+                found.train_pass = True
+                n += 1
+            else:
+                found.gate_note = f"years: only {up} training years positive"
     return n
-
-
-def robust_pending(s: Session, hypothesis_id: int) -> bool:
-    """Is a simulation of this hypothesis waiting on its robustness run?"""
-    return (
-        s.scalar(
-            select(SimulationORM.id).where(
-                SimulationORM.hypothesis_id == hypothesis_id,
-                SimulationORM.gate_note.startswith(ROBUST_PENDING),
-            )
-        )
-        is not None
-    )
 
 
 def _failed_names(checks: list[dict[str, Any]], corr_max: float) -> list[str]:
     out = [str(c.get("name")) for c in checks if c.get("result") == "FAIL"]
     for name in CORRELATION_CHECKS:
         v = _value(checks, name)
-        if v is not None and v > corr_max and name not in out:
+        if _result(checks, name) != "PASS" and v is not None and v > corr_max and name not in out:
             out.append(name)
     return out
 
@@ -311,22 +310,14 @@ def _record_failure(
             )
 
 
-def is_pool(s: Session, config: FactoryConfig, sim: SimulationORM) -> HypothesisORM | None:
-    """The hypothesis when the simulation was made for a slot inside the pool limits."""
-    h = s.get(HypothesisORM, sim.hypothesis_id)
-    if h is None or config.slots.get(slots.slot_of(h)).outside_pool:
-        return None
-    return h
-
-
 def accepts(
-    checks: list[dict[str, Any]], config: FactoryConfig, pool_slot: bool
+    checks: list[dict[str, Any]], config: FactoryConfig, route: str, small: bool
 ) -> tuple[bool | None, str]:
-    """(True, route) / (False, why) / (None, still computing): the regular route, then the
-    pool route for alphas of the pool slot."""
-    if platform_pass(checks, config.gates.corr_max):
+    """(True, route) / (False, why) / (None, still computing). An alpha that cleared only
+    the pool lines is judged by the pool route alone; a regular one tries both."""
+    if route == "regular" and platform_pass(checks, config.gates.corr_max):
         return True, "regular"
-    if pool_slot:
+    if small:
         return pool.verdict(checks)
     if any(c.get("result") == "PENDING" for c in checks) and not any(
         c.get("result") == "FAIL" for c in checks
@@ -335,12 +326,14 @@ def accepts(
     return False, ",".join(_failed_names(checks, config.gates.corr_max))
 
 
-def describe(api: BrainAPI, alpha_id: str, h: HypothesisORM) -> None:
+def describe(api: BrainAPI, alpha_id: str, h: HypothesisORM, expression: str) -> None:
     """Give the alpha the Idea / Rationale description the pool tests need, unless it has one."""
     current = ((api.alpha(alpha_id) or {}).get("regular") or {}).get("description") or ""
     if len(current) >= pool.MIN_DESCRIPTION:
         return
-    text = pool.description(h.claim, h.field_description, h.falsifier, h.holding_days or 5)
+    text = pool.description(
+        h.claim, h.field_description, h.falsifier, h.holding_days or 5, expression
+    )
     api.set_properties(alpha_id, description=text, tags=["alpha-factory"])
 
 
@@ -364,12 +357,15 @@ def evaluate(
     config: FactoryConfig,
     selfcorr: guards.SelfCorrelation | None = None,
     now: datetime | None = None,
+    explain: Callable[[int], bool] | None = None,
 ) -> list[str]:
     """Run every train-passing simulation through the OOS, local and platform gates;
     store the survivors for review. Return the alpha ids stored this time. An alpha still
-    waiting on the platform is skipped until its next check time."""
+    waiting on the platform is skipped until its next check time. `explain(hypothesis id)`
+    writes the reason of a reversed idea once it has cleared the held-out years; until it
+    has one, the alpha waits (its description needs the reason)."""
     now = now or datetime.now(UTC)
-    mark_train(ledger, config)
+    mark_train(api, ledger, config)
     reopen_dropped(ledger)
     with ledger.session() as s:
         todo = []
@@ -388,15 +384,17 @@ def evaluate(
         with ledger.session() as s:
             sim = s.get(SimulationORM, sid)
             assert sim is not None
-            if sim.oos_pass is None:
-                sim.oos_pass = oos_pass(sim, config.search)
-            if not sim.oos_pass:
+            small = is_small(s, config, sim)
+            route = lane(sim, config, small)
+            sim.oos_pass = bool(route)
+            if not route:
                 sim.gate_note = "oos"
                 sim.checks_pass = False
                 continue
+            is_sharpe = sim.is_sharpe
         if selfcorr is not None:
             try:
-                value, other = selfcorr.max_with_submitted(alpha_id)
+                value, other = selfcorr.max_with_submitted(alpha_id, is_sharpe)
             except Exception as exc:  # the platform's own check still runs
                 ledger.log("local_self_corr_skipped", alpha=alpha_id, error=str(exc)[:200])
                 value, other = None, ""
@@ -411,11 +409,19 @@ def evaluate(
         with ledger.session() as s:
             sim = s.get(SimulationORM, sid)
             assert sim is not None
-            h = is_pool(s, config, sim)
-            pool_slot = h is not None
-            if h is not None:
+            h = s.get(HypothesisORM, sim.hypothesis_id)
+            assert h is not None
+            hid, expression = h.id, sim.expression
+            unexplained = (h.state or {}).get("flipped") == "unexplained"
+        if unexplained and not (explain is not None and explain(hid)):
+            continue
+        with ledger.session() as s:
+            h = s.get(HypothesisORM, hid)
+            assert h is not None
+            reversed_idea = bool((h.state or {}).get("flipped"))
+            if small:
                 try:
-                    describe(api, alpha_id, h)
+                    describe(api, alpha_id, h, expression)
                 except Exception as exc:  # the check still runs; the pool tests may wait
                     ledger.log("description_skipped", alpha=alpha_id, error=str(exc)[:200])
         checks = api.check(alpha_id)
@@ -429,51 +435,74 @@ def evaluate(
                 sim.gate_note = wait_note(since, now, "check quota")
                 ledger.log("platform_check_deferred", alpha=alpha_id, reason="quota")
                 continue
-            ok, route = accepts(checks, config, pool_slot)
-            if ok is None:
+            ok, why = accepts(checks, config, route, small)
+            # only the month's pool theme is missing: nothing to repair, wait for a new one
+            off_theme = ok is False and route == "pool" and why in pool.THEME_ONLY
+            if ok is None or off_theme:
                 if now - since >= GIVE_UP:
                     sim.checks_pass = False
-                    sim.gate_note = f"platform unfinished after {GIVE_UP.days} days: {route}"
-                    ledger.log("platform_check_dropped", alpha=alpha_id, reason=route)
+                    sim.gate_note = f"platform unfinished after {GIVE_UP.days} days: {why}"
+                    ledger.log("platform_check_dropped", alpha=alpha_id, reason=why)
                     continue
-                sim.gate_note = wait_note(since, now, route)
-                ledger.log("platform_check_deferred", alpha=alpha_id, reason=route)
+                sim.gate_note = wait_note(since, now, why, OFF_THEME_WAIT if off_theme else None)
+                ledger.log("platform_check_deferred", alpha=alpha_id, reason=why)
                 continue
             sim.checks_pass = ok
             if not ok:
-                failed = _failed_names(checks, config.gates.corr_max)
-                if pool_slot:
-                    failed = [*failed, f"pool: {route}"]
+                # a pool-only alpha is not blamed for tests its route ignores
+                failed = _failed_names(checks, config.gates.corr_max) if route == "regular" else []
+                if small:
+                    failed = [*failed, f"pool: {why}"]
                 sim.gate_note = "platform: " + ",".join(failed)
                 values = {n: _value(checks, n) for n in CORRELATION_CHECKS}
                 _record_failure(
-                    s, config, ledger, sim, failed, f"{failed} {values}", crowd=not pool_slot
+                    s, config, ledger, sim, failed, f"{failed} {values}", crowd=not small
                 )
                 continue
             sim.review = Review.PENDING
-            sim.gate_note = "stored" if route == "regular" else f"stored: {route}"
+            flags = [why] if why != "regular" else []
+            flags += [VERY_HIGH] if very_high(sim, config.search) else []
+            flags += [REVERSED] if reversed_idea else []
+            sim.gate_note = "stored: " + "; ".join(flags) if flags else "stored"
             _first_pass_lesson(s, config, sim)
         ledger.log("stored_for_review", alpha=alpha_id, simulation=sid)
         stored.append(alpha_id)
     return stored
 
 
+def already_submitted(api: BrainAPI, alpha_id: str) -> bool:
+    """Does the platform show this alpha as submitted?"""
+    record = api.alpha(alpha_id)
+    return bool(record.get("dateSubmitted")) or record.get("stage") == "OS"
+
+
 def approve(api: BrainAPI, ledger: Ledger, sim_id: int, config: FactoryConfig) -> bool:
-    """The only code path that submits: `alpha-factory review approve`, or auto_submit."""
+    """The only code path that submits: `alpha-factory review approve`, or auto_submit. An
+    alpha the platform already has as submitted is recorded as such and not sent again."""
     with ledger.session() as s:
         sim = s.get(SimulationORM, sim_id)
         if sim is None or sim.review != Review.PENDING or not sim.alpha_id:
             return False
         alpha_id = sim.alpha_id
         h = s.get(HypothesisORM, sim.hypothesis_id)
-        pool_slot = is_pool(s, config, sim) is not None
+        small = is_small(s, config, sim)
+        route = lane(sim, config, small)
         description = (
-            pool.description(h.claim, h.field_description, h.falsifier, h.holding_days or 5)
+            pool.description(
+                h.claim, h.field_description, h.falsifier, h.holding_days or 5, sim.expression
+            )
             if h
             else ""
         )
+    if already_submitted(api, alpha_id):
+        with ledger.session() as s:
+            sim = s.get(SimulationORM, sim_id)
+            assert sim is not None
+            sim.review = Review.SUBMITTED
+        ledger.log("already_submitted", alpha=alpha_id)
+        return True
     checks = api.check(alpha_id)
-    ok, _route = accepts(checks, config, pool_slot)
+    ok, _why = accepts(checks, config, route, small)
     if not ok:
         ledger.log("submission_blocked", alpha=alpha_id, checks=checks)
         return False

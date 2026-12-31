@@ -367,6 +367,7 @@ def write_all(ledger: Ledger, config: FactoryConfig, status: str = "") -> Path:
                     "simulation": x.id,
                     "alpha_id": x.alpha_id,
                     "review": x.review,
+                    "note": x.gate_note,
                     "hypothesis": f"H{x.hypothesis_id}",
                     "claim": h.claim if h else "",
                     "expression": x.expression,

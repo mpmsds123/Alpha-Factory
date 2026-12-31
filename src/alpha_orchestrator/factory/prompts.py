@@ -100,7 +100,8 @@ EXPRESSION = _prompt(
 )
 
 
-# ---------- (c) diagnosis ----------
+# ---------- diagnosis: not asked since 2026-12-30 (the program judges the idea from the
+# training numbers, which had decided 98% of the answers); kept to replay old decisions
 class DiagnosisOut(Cited):
     label: Literal["idea_supported", "idea_failed", "implementation_failed"]
     reason: str = Field(min_length=20)
@@ -129,21 +130,10 @@ class Mutation(BaseModel):
     reason: str = Field(min_length=10)
 
 
-class Revision(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    claim: str = Field(min_length=40)
-    direction: Direction
-    hypothesis_type: HypothesisType
-    holding_days: Holding
-    turnover_band: TurnoverBand
-    falsifier: str = Field(min_length=10)
-
-
 class DecisionOut(Cited):
-    action: Literal["mutate", "revise", "drop"]
+    action: Literal["mutate", "drop"]
     reason: str = Field(min_length=10)
     mutations: list[Mutation] = Field(default_factory=list, max_length=3)
-    revision: Revision | None = None
     lesson: str = Field(
         min_length=10, description="one line a future researcher should know from this"
     )
@@ -152,8 +142,6 @@ class DecisionOut(Cited):
     def _consistent(self) -> "DecisionOut":
         if self.action == "mutate" and not self.mutations:
             raise ValueError("action 'mutate' needs at least one mutation")
-        if self.action == "revise" and self.revision is None:
-            raise ValueError("action 'revise' needs a revision")
         return self
 
 
@@ -162,10 +150,28 @@ DECISION = _prompt(
     "Choose the next step for this hypothesis. 'mutate': up to the number of children in "
     "'limits', each exactly ONE declared change to a listed parent (window, operator, "
     "field from the same family, setting from 'setting_options', or rewrite), with its "
-    "reason; the program rejects a child whose real change differs from the declared one. "
-    "'revise': the claim itself was wrong in a way the results show; state the new claim "
-    "(it gets its own, smaller budget). 'drop': nothing promising is left. Always write "
-    "a one-line lesson.",
+    "reason. Wrapping the whole parent in one more operator (for example a comparison within "
+    "its industry) is an 'operator' change. The program rejects a child whose real change "
+    "differs from the declared one. 'drop': nothing promising is left. Always write a "
+    "one-line lesson.",
+)
+
+
+# ---------- reason of a reversed idea ----------
+class ReasonOut(Cited):
+    claim: str = Field(
+        min_length=40, description="the mechanism that fits the direction the data showed"
+    )
+    falsifier: str = Field(min_length=10, description="the result that would refute it")
+
+
+REASON = _prompt(
+    "reason",
+    "The first claim about this field predicted one direction; the results were stable in the "
+    "opposite direction, so the program reversed the signal and it held up on data that was "
+    "not used before. State the economic mechanism that explains the direction in "
+    "'direction': who misprices what, and why. If no sound mechanism exists, say so plainly "
+    "in the claim; the owner reads it before approving anything.",
 )
 
 
@@ -214,4 +220,4 @@ SEEDS = _prompt(
     "empty and set no_relevant_record.",
 )
 
-ALL = {p.step: p for p in (HYPOTHESIS, EXPRESSION, DIAGNOSIS, DECISION, PRIOR_SEED, SEEDS)}
+ALL = {p.step: p for p in (HYPOTHESIS, EXPRESSION, DIAGNOSIS, DECISION, REASON, PRIOR_SEED, SEEDS)}

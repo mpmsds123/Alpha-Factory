@@ -25,7 +25,7 @@ class Fix:
     decay: int | None = None  # set for a program-applied decay change
 
 
-def _next_decay(current: int) -> int | None:
+def next_decay(current: int) -> int | None:
     return next((d for d in DECAYS if d > current), None)
 
 
@@ -35,16 +35,19 @@ def for_train(
     gates: Gates,
     tried: set[str],
     band: tuple[float, float] = (0.0, 1.0),
-    robust_failed: bool = False,
+    has_window: bool = True,
+    has_family: bool = True,
 ) -> Fix | None:
     """The fix for the best expression of a round, from its training numbers.
     `tried` holds the change types already used on this hypothesis, so a failure that
-    persists moves down its list instead of repeating the same fix."""
+    persists moves down its list instead of repeating the same fix. An item the expression
+    cannot take is skipped: no window to move (`has_window`), no other field of the same
+    family to swap in (`has_family`). None when the list is used up."""
     sharpe = sim.train_sharpe or 0.0
     fitness = sim.train_fitness or 0.0
     turnover = sim.train_turnover or 0.0
     decay = int((sim.settings or {}).get("decay") or 0)
-    nxt = _next_decay(decay)
+    nxt = next_decay(decay)
     line = gates.sharpe_line(region)
 
     too_fast = turnover > min(gates.turnover_max, band[1])  # above what the claim predicts
@@ -56,14 +59,22 @@ def for_train(
             return Fix(what, "setting", f"raise decay from {decay} to {nxt}", decay=nxt)
         return Fix(
             "turnover too high at the largest decay",
-            "window",
-            "use longer windows or smooth the input so the signal changes more slowly",
+            "window" if has_window else "operator",
+            (
+                "use longer windows so the signal changes more slowly"
+                if has_window
+                else "wrap the expression in one operator that averages it over time"
+            ),
         )
     if turnover < gates.turnover_min:
         return Fix(
             "turnover too low",
-            "window",
-            "use shorter windows so the signal reacts within the holding period",
+            "window" if has_window else "operator",
+            (
+                "use shorter windows so the signal reacts within the holding period"
+                if has_window
+                else "wrap the expression in one operator that measures its recent change"
+            ),
         )
     if sharpe >= line and fitness < gates.fitness_min:
         return Fix(
@@ -72,17 +83,18 @@ def for_train(
             "make the signal more decisive: a nonlinear or group-relative transform of the "
             "same input, so each position earns more",
         )
-    if sharpe >= line and robust_failed:
-        # the numbers pass but the larger-company run kept too little of the Sharpe
-        return for_platform(["ROBUST_UNIVERSE"])
-    # Sharpe below the line: windows first (cheapest), then operator form, then add
-    # information.
-    for change, instruction in (
-        ("window", "move the windows toward the holding period of the claim"),
-        ("operator", "change the operator form that turns the field into a signal"),
-        ("field", "add or swap in a field that the claim says should strengthen the signal"),
+    # Sharpe below the line: windows first (cheapest), then operator form, then the field.
+    for change, possible, instruction in (
+        ("window", has_window, "move the windows toward the holding period of the claim"),
+        (
+            "operator",
+            True,
+            "change the operator form that turns the field into a signal, or wrap the whole "
+            "expression in one more operator, such as a comparison within the industry",
+        ),
+        ("field", has_family, "swap the field for another field of the same family"),
     ):
-        if change not in tried:
+        if possible and change not in tried:
             return Fix("Sharpe below the line", change, instruction)
     return None
 
@@ -92,15 +104,21 @@ PLATFORM_FIXES: tuple[tuple[str, str, str], ...] = (
     (
         "PROD_CORRELATION",
         "rewrite",
-        "the signal is crowded: keep the claim but combine the field with one or more "
-        "fields from different data (a product or ratio of independent signals), and do not "
-        "re-use any field listed as crowded",
+        "the signal is crowded: keep the claim and the dataset but measure it differently (a "
+        "change instead of a level, or relative to the stock's own history or its group), and "
+        "do not re-use any helper field listed as crowded",
     ),
     (
         "SELF_CORRELATION",
         "rewrite",
         "too close to an alpha already submitted: keep the claim but change the structure "
-        "(different operator form, a group-relative version, or an added independent field)",
+        "(a different operator form or a group-relative version)",
+    ),
+    (
+        "POOL_CORRELATION",
+        "rewrite",
+        "too close to another pool alpha: keep the claim but change the structure (a "
+        "different operator form or a group-relative version)",
     ),
     (
         "WEIGHT",
@@ -111,15 +129,15 @@ PLATFORM_FIXES: tuple[tuple[str, str, str], ...] = (
     (
         "SUB_UNIVERSE",
         "operator",
-        "the signal fails in the largest stocks: normalize within size groups or use a "
-        "slower version that large, liquid stocks can follow",
+        "the signal fails in the largest stocks: compare within the groups in "
+        "'grouping_identifiers' or use a slower version that large, liquid stocks can follow",
     ),
     (
         "ROBUST_UNIVERSE",
         "operator",
-        "the signal weakens in the platform's robust universe of liquid stocks: rank or "
-        "group-normalize it within size groups and use a slower version, so liquid stocks "
-        "carry it too",
+        "the signal weakens in the platform's robust universe of liquid stocks: rank it "
+        "or compare it within the groups in 'grouping_identifiers', and use a slower version, "
+        "so liquid stocks carry it too",
     ),
     (
         "ASI_JPN",
@@ -135,14 +153,14 @@ PLATFORM_FIXES: tuple[tuple[str, str, str], ...] = (
     (
         "LADDER",
         "rewrite",
-        "recent years are weak: add a complementary field from a second dataset so the "
-        "signal does not depend on one data source",
+        "recent years are weak: keep the claim and the dataset but use a form that depends "
+        "less on one period, such as a rank against the stock's own history",
     ),
     (
         "2Y",
         "rewrite",
-        "recent years are weak: add a complementary field from a second dataset so the "
-        "signal does not depend on one data source",
+        "recent years are weak: keep the claim and the dataset but use a form that depends "
+        "less on one period, such as a rank against the stock's own history",
     ),
 )
 

@@ -1,4 +1,5 @@
 import random
+from collections import Counter
 from typing import Any
 
 from alpha_orchestrator.factory import catalog, sampler
@@ -43,7 +44,7 @@ def test_family_key() -> None:
     assert sampler.family_key("est_eps_fy1") == sampler.family_key("est_eps_fy2")
 
 
-def test_choose_field_filters_and_prefers_untapped() -> None:
+def test_choose_field_filters_and_gives_every_family_the_same_chance() -> None:
     ledger = Ledger("sqlite://")
     cfg = FactoryConfig()
     with ledger.session() as s:
@@ -52,19 +53,45 @@ def test_choose_field_filters_and_prefers_untapped() -> None:
         _field(s, d, "grp", field_type="GROUP")
         _field(s, d, "when_x", description="announcement date of the report")
         _field(s, d, "site_x", description="the cleaned domain name of the company")
+        _field(s, d, "eps_crncy_iso", description="ISO currency code of the estimate")
+        _field(s, d, "cl_x", description="Categorical industry cluster label")
         _field(s, d, "val_q1", alpha_count=50)
         _field(s, d, "val_q2", alpha_count=5)
         _field(s, d, "used_f")
+        for i in range(15):
+            _field(s, d, f"rare_{chr(97 + i)}", alpha_count=0)
         s.add(HypothesisORM(region="R1", dataset_id="d1", field_id="used_f"))
         s.flush()
-        pick = sampler.choose_field(s, d, cfg, random.Random(0))
-        assert pick is not None and pick.field.field_id == "val_q2"
+        picks = [sampler.choose_field(s, d, cfg, random.Random(i)) for i in range(400)]
+        drawn = Counter(p.field.field_id for p in picks if p is not None)
+        # 16 families: the much-used one is drawn as often as the others
+        assert len(drawn) == 16 and 10 <= drawn["val_q1"] <= 45
+        pick = next(p for p in picks if p is not None and p.field.field_id == "val_q1")
         assert {f.field_id for f in pick.family} == {"val_q1", "val_q2"}
         assert "grp" in {f.field_id for f in pick.helpers}
         assert sampler.field_view(pick.field)["coverage"] == 0.9
-        s.add(HypothesisORM(region="R1", dataset_id="d1", field_id="val_q9"))
+
+
+def test_labels_are_told_from_ranks_within_a_group() -> None:
+    def label(field_id: str, text: str) -> bool:
+        return sampler.is_label(CatalogORM(field_id=field_id, description=text))
+
+    assert label("fund_crncy", "Currency in which the data is reported")
+    assert label("x", "Integer label of a return-based cluster")
+    assert not label("x", "Rank of the company within its sector peer group")
+    assert not label("fx_crncy_trans_adj", "Annual foreign currency translation adjustment")
+
+
+def test_arms_leave_out_harness_batches_and_untested_ideas() -> None:
+    ledger = Ledger("sqlite://")
+    kw: dict[str, Any] = {"region": "R1", "dataset_id": "d", "category": "c", "status": "CLOSED"}
+    with ledger.session() as s:
+        s.add(HypothesisORM(**kw, best_train_sharpe=1.2, verdict="supported"))
+        s.add(HypothesisORM(**kw, verdict="idea_failed"))
+        s.add(HypothesisORM(**kw, verdict="invalid"))
+        s.add(HypothesisORM(**kw, source="harness"))
         s.flush()
-        assert sampler.choose_field(s, d, cfg, random.Random(0)) is None
+        assert sampler.arm_counts(s, FactoryConfig()) == {("c", "R1"): (1, 1)}
 
 
 def test_dataset_status_caps() -> None:

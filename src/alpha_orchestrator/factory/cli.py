@@ -25,7 +25,7 @@ from alpha_orchestrator.brain.session import (
     BrainSession,
     NeedBiometric,
 )
-from alpha_orchestrator.factory import gates, loop, memory, prompts, report
+from alpha_orchestrator.factory import gates, loop, memory, prompts, relabel, report
 from alpha_orchestrator.factory.config import DEFAULT_CONFIG, FactoryConfig, llm_key_available
 from alpha_orchestrator.factory.ledger import Ledger, WorkerAlreadyRunning
 from alpha_orchestrator.factory.llm import LLMClient
@@ -576,6 +576,22 @@ def memory_import_v7(config: ConfigOpt = DEFAULT_CONFIG) -> None:
     typer.echo(f"imported {n} records from {cfg.v7_db}")
 
 
+@memory_app.command("relabel")
+def memory_relabel(
+    config: ConfigOpt = DEFAULT_CONFIG,
+    apply: Annotated[bool, typer.Option(help="write it; without this only the counts")] = False,
+) -> None:
+    """Re-judge past ideas by the current rules and rebuild the literature's confidence."""
+    cfg, ledger = _ctx(config)
+    with ledger.session() as s:
+        moved = relabel.relabel(s, cfg)
+        if not apply:
+            s.rollback()
+    for change, n in sorted(moved.items()):
+        typer.echo(f"{n:5d}  {change}")
+    typer.echo("Written." if apply else "Nothing written; add --apply to write it.")
+
+
 # ---------- review ----------
 @review_app.command("list")
 def review_list(config: ConfigOpt = DEFAULT_CONFIG) -> None:
@@ -589,6 +605,7 @@ def review_list(config: ConfigOpt = DEFAULT_CONFIG) -> None:
                 f"    {x.expression}\n"
                 f"    train Sharpe {x.train_sharpe}  test Sharpe {x.test_sharpe}  "
                 f"IS Sharpe {x.is_sharpe} fitness {x.is_fitness} turnover {x.is_turnover}\n"
+                f"    {x.gate_note}\n"
                 f"    {(h.claim if h else '')[:300]}\n"
             )
 

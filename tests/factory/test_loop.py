@@ -3,6 +3,7 @@ import random
 from collections.abc import Callable
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 
 from alpha_orchestrator.factory import loop
@@ -34,8 +35,8 @@ HYP = {
     "cites": [],
     "no_relevant_record": True,
 }
-GOOD = {"sharpe": 1.8, "fitness": 1.2, "turnover": 0.2, "returns": 0.1, "test_sharpe": 0.9}
-MID = {"sharpe": 1.2, "fitness": 0.7, "turnover": 0.2, "test_sharpe": 0.5}
+GOOD = {"sharpe": 1.8, "fitness": 1.2, "turnover": 0.2, "returns": 0.1, "test_sharpe": 1.1}
+MID = {"sharpe": 1.2, "fitness": 0.7, "turnover": 0.2, "test_sharpe": 0.3}
 LOW = {"sharpe": 0.3, "fitness": 0.1, "turnover": 0.2, "test_sharpe": 0.1}
 NEG = {"sharpe": -1.4, "fitness": -0.5, "turnover": 0.2, "test_sharpe": -0.4}
 
@@ -64,6 +65,7 @@ STEP = {
     "expression": "Write 1 to 3 expressions",
     "diagnosis": "Compare the round",
     "decision": "Choose the next step",
+    "reason": "State the economic mechanism",
 }
 
 
@@ -104,15 +106,7 @@ def _field(req: dict[str, Any]) -> str:
 
 
 def _fits_slot(req: dict[str, Any]) -> dict[str, Any]:
-    """A simple expression for the pool slot; a 9-operator one for slots that must exceed
-    the pool limits."""
-    f = _field(req)
-    if "must_exceed" not in req["input"]["limits"]:
-        return _expr(f"order({f})")
-    x = f
-    for i in range(9):
-        x = f"w_avg({x}, 5)" if i % 2 else f"order({x})"
-    return _expr(x)
+    return _expr(f"order({_field(req)})")
 
 
 def _drain(factory: loop.Factory, ledger: Ledger, api: FakeAPI, rounds: int = 6) -> None:
@@ -122,8 +116,8 @@ def _drain(factory: loop.Factory, ledger: Ledger, api: FakeAPI, rounds: int = 6)
     sim = Simulator(api, ledger, factory.config, sleep=lambda _: None)  # type: ignore[arg-type]
     for _ in range(rounds):
         sim.run(100)
-        gates.evaluate(api, ledger, factory.config)  # type: ignore[arg-type]
-        factory.promote_passed()
+        gates.evaluate(api, ledger, factory.config, explain=factory.explain)  # type: ignore[arg-type]
+        factory.settle()
         with ledger.session() as s:
             open_ids = list(
                 s.scalars(select(HypothesisORM.id).where(HypothesisORM.status == HStatus.OPEN))
@@ -186,7 +180,7 @@ def test_hypothesis_to_review_with_lineage_and_logged_retrieval() -> None:
         stored = s.scalar(select(SimulationORM).where(SimulationORM.review == Review.PENDING))
         assert stored is not None and stored.expression_id == child.id
         steps = [d.step for d in loop.decisions_of(s, hid)]
-        assert steps == ["hypothesis", "expression", "diagnosis", "decision"]
+        assert steps == ["hypothesis", "expression", "decision"]  # no diagnosis call
         first = loop.decisions_of(s, hid)[0]
         assert first.retrieved["records"] == ["H1"] and first.flags == ["uncited"]
     assert all("test_sharpe" not in json.dumps(r) for r in seen)
@@ -207,15 +201,8 @@ def test_round_one_below_gate_is_closed_by_the_program() -> None:
         s.add(p)
     hid = factory.open_new()
     assert hid is not None
-    # the diagnosis cites the prior: it should lose confidence when the idea fails
-    answers_diag = {
-        "label": "idea_failed",
-        "reason": "no signal in either direction",
-        "cites": ["P1"],
-    }
-    factory.llm._complete, _ = scripted(
-        {STEP["diagnosis"]: [answers_diag], STEP["decision"]: answers["decision"]}
-    )
+    with ledger.session() as s:  # the idea cited the prior: it loses confidence on failure
+        loop.decisions_of(s, hid)[0].cited = ["P1"]
     _drain(factory, ledger, api)
     with ledger.session() as s:
         h = s.get(HypothesisORM, hid)
@@ -261,66 +248,183 @@ def test_child_must_make_the_change_it_declares() -> None:
         assert h is not None and h.status == HStatus.CLOSED and h.reason == "no valid child"
 
 
-def test_strong_opposite_sign_allows_a_revision_with_smaller_budget() -> None:
-    answers = {
+REASON = {
+    "claim": "Heavy use of this quantity marks crowded stocks, which later fall back in price.",
+    "falsifier": "no relation in later years",
+    "cites": [],
+}
+
+
+def _mirror(e: str, st: dict[str, Any]) -> dict[str, Any]:
+    """A relation that is stable in the direction opposite to the claim."""
+    return GOOD if "times(-1" in e else {**GOOD, "sharpe": -1.8, "test_sharpe": -1.1}
+
+
+def _simple(**more: Any) -> dict[str, list[Any]]:
+    return {
         "hypothesis": [HYP],
         "expression": [lambda r: _expr(f"order({_field(r)})")],
-        "diagnosis": [{"label": "idea_failed", "reason": "the sign is reversed and strong"}],
-        "decision": [
+        **more,
+    }
+
+
+def test_stable_reversed_idea_is_flipped_then_explained() -> None:
+    factory, ledger, api, seen = _factory(_simple(reason=[REASON]), _mirror)
+    hid = factory.open_new()
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and (h.verdict, h.direction, h.sims_used) == (Verdict.PASSED, -1, 2)
+        assert h.claim == REASON["claim"] and h.state["first_claim"] == HYP["claim"]
+        child = s.scalar(select(ExpressionORM).where(ExpressionORM.mutation == "flip"))
+        assert child is not None and child.expression.startswith("times(-1")
+        stored = s.scalar(select(SimulationORM).where(SimulationORM.review == Review.PENDING))
+        assert stored is not None and "reversed" in stored.gate_note
+    assert [r["step"] for r in seen].count(STEP["reason"]) == 1
+    assert "test_sharpe" not in json.dumps(seen[-1]["input"])
+
+
+def test_a_reversed_idea_that_fails_later_years_gets_no_reason() -> None:
+    factory, ledger, api, seen = _factory(
+        _simple(reason=[REASON]), lambda e, st: {**_mirror(e, st), "test_sharpe": 0.1}
+    )
+    hid = factory.open_new()
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.verdict == Verdict.IDEA_FAILED
+    assert STEP["reason"] not in [r["step"] for r in seen]
+
+
+@pytest.mark.parametrize(
+    ("test_sharpe", "verdict", "a", "b"),
+    [(1.1, Verdict.PASSED, 4.0, 2.0), (0.1, Verdict.IDEA_FAILED, 3.0, 3.0)],
+)
+def test_success_is_decided_by_the_held_out_years(
+    test_sharpe: float, verdict: str, a: float, b: float
+) -> None:
+    factory, ledger, api, _ = _factory(
+        _simple(), lambda e, st: {**GOOD, "test_sharpe": test_sharpe}
+    )
+    with ledger.session() as s:
+        s.add(PriorORM(claim="c", source_type="official", a=3.0, b=2.0))
+    hid = factory.open_new()
+    assert hid is not None
+    with ledger.session() as s:
+        loop.decisions_of(s, hid)[0].cited = ["P1"]
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        h, p = s.get(HypothesisORM, hid), s.get(PriorORM, 1)
+        assert h is not None and p is not None
+        assert (h.verdict, p.a, p.b) == (verdict, a, b)
+
+
+def test_pool_alpha_goes_on_while_its_idea_is_still_improved() -> None:
+    wrap = lambda r: {  # noqa: E731
+        "action": "mutate",
+        "reason": "compare within the zone",
+        "lesson": "peers matter for this field",
+        "mutations": [
             {
-                "action": "revise",
-                "reason": "the effect runs the other way",
-                "lesson": "high values were overpriced",
-                "revision": {
-                    **{k: HYP[k] for k in ("claim", "hypothesis_type")},
-                    "direction": "higher_value_lower_return",
-                    "holding_days": 21,
-                    "turnover_band": "mid",
-                    "falsifier": "no negative relation",
-                },
+                "parent": r["input"]["parents"][0]["expression_id"],
+                "change": "operator",
+                "expression": f"gnorm({r['input']['parents'][0]['expression']}, zone)",
+                "reason": "one more layer around the same signal",
             }
         ],
     }
-
-    def score(e: str, st: dict[str, Any]) -> dict[str, Any]:
-        return {**NEG, "sharpe": 1.3} if "flipit" in e else NEG
-
-    factory, ledger, api, _ = _factory(answers, score)
-    hid = factory.open_new()
-    factory.llm._complete, _ = scripted(
-        {
-            STEP["diagnosis"]: answers["diagnosis"],
-            STEP["decision"]: answers["decision"] * 1
-            + [{"action": "drop", "reason": "x" * 10, "lesson": "y" * 10}],
-            STEP["expression"]: [lambda r: _expr(f"flipit({_field(r)})")],
-        }
+    middle = {**MID, "test_sharpe": 0.7}
+    factory, ledger, api, seen = _factory(
+        _simple(decision=[wrap]), lambda e, st: GOOD if "gnorm" in e else middle
     )
-    _drain(factory, ledger, api, rounds=2)
+    hid = factory.open_new()
+    _drain(factory, ledger, api, rounds=1)
     with ledger.session() as s:
-        old = s.get(HypothesisORM, hid)
-        new = s.scalar(select(HypothesisORM).where(HypothesisORM.parent_id == hid))
-        assert old is not None and old.verdict == Verdict.IDEA_FAILED
-        assert new is not None and (new.direction, new.sims_budget) == (-1, 6)
-        assert "revised into" in old.reason
+        first = s.scalar(select(SimulationORM).where(SimulationORM.train_sharpe == 1.2))
+        assert first is not None and first.oos_pass  # already sent on by the pool route
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.status == HStatus.OPEN and h.sims_used == 2
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        best = s.scalar(select(SimulationORM).where(SimulationORM.train_sharpe == 1.8))
+        assert best is not None and best.review == Review.PENDING
+    request = next(r for r in seen if r["step"] == STEP["decision"])["input"]
+    assert request["required_fix"]["change"] == "operator"  # no window here: that item is skipped
+    assert request["language_notes"] and request["operators"]
 
 
-def test_invalid_and_opposite_expressions_are_rejected() -> None:
+def test_a_strong_total_from_a_few_years_is_dropped() -> None:
+    factory, ledger, api, seen = _factory(_simple(), lambda e, st: MID)
+    api.years["A0"] = [9.0, 8.0, 7.0, 0.0, -0.1, -0.1, -0.1, -0.1]
+    hid = factory.open_new()
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.verdict == Verdict.IDEA_FAILED
+        assert "positive years" in h.reason and h.sims_used == 1
+    assert [r["step"] for r in seen] == [STEP["hypothesis"], STEP["expression"]]
+
+
+@pytest.mark.parametrize(("sharpe", "tests"), [(2.9, 2), (0.9, 1)])
+def test_fast_expression_is_smoothed_only_from_sharpe_one(sharpe: float, tests: int) -> None:
+    def score(e: str, st: dict[str, Any]) -> dict[str, Any]:
+        return GOOD if st["decay"] else {**GOOD, "sharpe": sharpe, "turnover": 1.7}
+
+    factory, ledger, api, _ = _factory(_simple(), score)
+    hid = factory.open_new()
+    _drain(factory, ledger, api)
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.sims_used == tests
+
+
+def test_a_lost_result_is_tested_once_more() -> None:
+    from alpha_orchestrator.factory.models import SimStatus
+
+    factory, ledger, _, _ = _factory(_simple(), lambda e, st: LOW)
+    hid = factory.open_new()
+    assert hid is not None
+    for expected in (1, 0):  # the second loss ends it
+        with ledger.session() as s:
+            sim = s.scalar(select(SimulationORM))
+            assert sim is not None
+            sim.status, sim.error = SimStatus.FAILED, "result lost: progress URL expired (404)"
+        factory.step(hid)
+        assert factory._pending(hid) == expected
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.verdict == Verdict.IMPLEMENTATION_FAILED
+
+
+def test_invalid_expressions_are_rejected_and_a_wrong_sign_is_turned() -> None:
     answers = {
         "hypothesis": [HYP],
         "expression": [lambda r: _expr(f"flipit({_field(r)})", "nosuch(sig_a)", "order(zz)")],
     }
     factory, ledger, _, seen = _factory(answers, lambda e, st: MID)
-    hid = factory.open_new()
+    factory.open_new()
     with ledger.session() as s:
-        h = s.get(HypothesisORM, hid)
-        assert h is not None and (h.verdict, h.status) == (Verdict.INVALID, HStatus.CLOSED)
-        reasons = [e.rejection for e in s.scalars(select(ExpressionORM))]
-    assert any("against the hypothesis direction" in r for r in reasons)
+        rows = list(s.scalars(select(ExpressionORM)))
+        turned = [e.expression for e in rows if e.valid]
+        reasons = [e.rejection for e in rows]
+    assert len(turned) == 1 and turned[0].startswith("times(-1, flipit(")
     assert any("unknown operator" in r for r in reasons)
     assert any("not allowed" in r for r in reasons)
     second = [r for r in seen if r["step"] == STEP["expression"]][1]
     assert second["input"]["rejected_before"]
     assert "direction" not in second["input"]["limits"]  # long hypothesis: no rule
+
+
+def test_operator_notes_arrive_whole_with_the_missing_ones_named() -> None:
+    import dataclasses
+
+    vocab = dataclasses.replace(VOCAB, language_notes="order(x) ranks. " * 1000 + "gone_op(x) end")
+    factory, _, _, _ = _factory(_simple(), lambda e, st: LOW)
+    whole = loop.Factory(
+        factory.api, factory.ledger, factory.config, factory.llm, vocab, factory.meta
+    )
+    assert whole._language["language_notes"].endswith("gone_op(x) end")
+    assert whole._language["not_available"]["names"] == ["gone_op"]
 
 
 def test_short_hypothesis_is_told_how_to_negate() -> None:
@@ -355,13 +459,13 @@ def test_run_end_to_end_stops_when_nothing_is_left() -> None:
         sleep=lambda _: None,
         on_progress=progress.append,
     )
-    # no pool alpha is stored, so both hypotheses work for the pool slot
+    # the slots take turns
     assert report.opened == 2 and report.stopped_because == "nothing left to do"
     assert progress and report.simulations == 2
     with ledger.session() as s:
         assert sorted(h.state["slot"] for h in s.scalars(select(HypothesisORM))) == [
             "pool",
-            "pool",
+            "single_dataset",
         ]
     with ledger.session() as s:
         assert len(list(s.scalars(select(DecisionORM)))) >= 6
@@ -372,43 +476,3 @@ def test_cost_guard_blocks_new_hypotheses() -> None:
     factory.may_open = lambda: "too expensive"
     assert factory.advance() == {"stepped": 0, "opened": 0, "guard": 1}
     assert ledger.events("open_blocked")[0]["reason"] == "too expensive"
-
-
-def test_robustness_run_holds_the_hypothesis_and_steers_the_fix(tmp_path: Any) -> None:
-    import dataclasses
-
-    from alpha_orchestrator.factory import gates
-
-    (tmp_path / "platform.yaml").write_text("robust_universe: {R1: BIG}\n")
-    cfg = FactoryConfig()
-    cfg.private_dir = str(tmp_path)
-
-    def score(e: str, st: dict[str, Any]) -> dict[str, Any]:
-        if st.get("universe") == "BIG":  # the larger-company run keeps too little
-            return {**GOOD, "sharpe": 1.0}
-        return GOOD
-
-    answers = {
-        "hypothesis": [HYP],
-        "expression": [lambda r: _expr(f"w_avg({_field(r)}, 5)")],
-        "diagnosis": [{"label": "idea_supported", "reason": "the predicted sign shows up clearly"}],
-        "decision": [{"action": "drop", "reason": "x" * 10, "lesson": "y" * 10}],
-    }
-    factory, ledger, api, seen = _factory(answers, score, cfg)
-    factory.vocab = dataclasses.replace(VOCAB, robust_universe={"R1": "BIG"})
-    hid = factory.open_new()
-    assert hid is not None
-    _drain(factory, ledger, api)
-    with ledger.session() as s:
-        h = s.get(HypothesisORM, hid)
-        assert h is not None and h.verdict != Verdict.PASSED
-        assert h.sims_used == 1  # the robustness run is not part of the search budget
-        sims = list(s.scalars(select(SimulationORM).where(SimulationORM.hypothesis_id == hid)))
-        runs = [x for x in sims if gates.is_robust_run(x)]
-        assert len(runs) == 1 and runs[0].settings["universe"] == "BIG"
-        original = next(x for x in sims if not gates.is_robust_run(x))
-        assert gates.robust_failed(original) and not original.train_pass
-        assert len(loop.Factory._rows(factory, s, hid)) == 1
-    decision = next(r for r in seen if r["step"] == STEP["decision"])
-    assert "robust universe" in decision["input"]["required_fix"]["instruction"]
-    assert decision["input"]["parents"][0]["robustness"].startswith("robustness: Sharpe 1.00")

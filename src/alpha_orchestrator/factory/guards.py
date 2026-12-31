@@ -64,6 +64,8 @@ def add_crowded(config: FactoryConfig, fields: Iterable[str], reason: str) -> li
 class PnLSource(Protocol):
     def daily_pnl(self, alpha_id: str) -> dict[str, float]: ...
 
+    def alpha(self, alpha_id: str) -> dict[str, Any]: ...
+
     def submitted_alphas(self) -> list[str]: ...
 
 
@@ -99,6 +101,7 @@ class SelfCorrelation:
         self.api, self.config = api, config
         self.cache = Path(config.checks.pnl_cache).expanduser()
         self._submitted: list[str] | None = None
+        self._sharpe: dict[str, float | None] = {}
 
     def _pnl(self, alpha_id: str, cache: bool) -> dict[str, float]:
         path = self.cache / f"{alpha_id}.json"
@@ -116,8 +119,22 @@ class SelfCorrelation:
             self._submitted = list(self.api.submitted_alphas())
         return self._submitted
 
-    def max_with_submitted(self, alpha_id: str) -> tuple[float | None, str]:
-        """(highest correlation with a submitted alpha, that alpha's id)."""
+    def _beats(self, sharpe: float | None, other: str) -> bool:
+        """Is this Sharpe at least 10% above the submitted alpha's (the official exception)?"""
+        if sharpe is None:
+            return False
+        if other not in self._sharpe:
+            value = (self.api.alpha(other).get("is") or {}).get("sharpe")
+            self._sharpe[other] = float(value) if isinstance(value, (int, float)) else None
+        theirs = self._sharpe[other]
+        return theirs is not None and sharpe >= self.config.gates.corr_sharpe_edge * theirs
+
+    def max_with_submitted(
+        self, alpha_id: str, sharpe: float | None = None
+    ) -> tuple[float | None, str]:
+        """(highest correlation with a submitted alpha, that alpha's id). A submitted alpha
+        above the local line is left out when `sharpe` beats it by 10%."""
+        line = self.config.checks.local_self_corr_max
         years = self.config.checks.self_corr_years
         mine = _recent(self._pnl(alpha_id, cache=False), years)
         best: tuple[float | None, str] = (None, "")
@@ -125,6 +142,8 @@ class SelfCorrelation:
             if other == alpha_id:
                 continue
             c = correlation(mine, _recent(self._pnl(other, cache=True), years))
+            if c is not None and c > line and self._beats(sharpe, other):
+                continue
             if c is not None and (best[0] is None or c > best[0]):
                 best = (c, other)
         return best

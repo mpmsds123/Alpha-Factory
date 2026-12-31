@@ -18,9 +18,11 @@ One run, from start to finish:
    login if that is still valid; otherwise it opens the face check and waits for it.
 2. The program picks the emptiest daily slot, a dataset and a field. The LLM writes a
    hypothesis and 1-3 expressions, which are checked locally before any simulation.
-3. Expressions that pass are simulated with the last 2 years held out. The LLM diagnoses
-   the result and either changes one thing, revises the idea or drops it, within a fixed budget.
-4. A result goes through the train gate, then the held-out gate, then the platform's checks.
+3. Expressions that pass are simulated with the last 2 years held out. The program judges the
+   idea from the 8 training years (it holds, it is reversed, or it is dropped); while it holds,
+   the LLM changes one thing at a time, within a fixed budget.
+4. A result goes through the train gate, then the held-out gate, then the platform's checks,
+   by the regular or the pool route.
    One that clears all three is stored for review; nothing is submitted without approval.
 5. The run stops when the 4 slots are filled, the budget or the cost guard says so, or at
    20:45, before the quota day resets. Progress tables and the memory files are rewritten.
@@ -47,16 +49,18 @@ LLM (a): hypothesis                         mechanism, direction, type, holding 
 LLM (b): 1-3 expressions                    checked locally: operators, arity, fields,
                                             windows, direction, originality, repeats
 program: simulate                           with the last 2 years held out as a test period
-LLM (c): diagnosis                          idea supported / idea failed / implementation failed
-program: stopping rule                      round-1 gate, rounds, dry rounds, budget
-LLM (d): decision                           mutate (one declared change per child), revise, drop
-program: gates                              train numbers -> larger-company run -> test period
-                                            -> platform checks
+program: judge the idea                     holds: train Sharpe >= 1.0, 6 of 8 years positive
+                                            reversed: <= -1.0, 6 of 8 negative -> flip the sign
+                                            otherwise: drop
+program: stopping rule                      rounds, dry rounds, budget
+LLM (c): decision                           one change, the one the fix table names, or drop
+program: gates                              train numbers -> test period -> platform checks
+LLM (d): reason                             only for a reversed idea that held up afterwards
 you:     review approve                     the only path that submits
 ```
 
 * **Program layer** (never touched by the LLM): submission gates copied from the official
-  documentation, simulation budget per hypothesis (12; 6 for a revision), the stopping
+  documentation, simulation budget per hypothesis (12; 6 for the one retry), the stopping
   rule, the out-of-sample gate, a daily LLM dollar cap and a dollars-per-passing-alpha
   guard. Every number and its source is in `src/alpha_orchestrator/factory/config.py`.
 * **LLM layer**: four decision points, strict JSON validated against a schema. Each answer
@@ -64,35 +68,42 @@ you:     review approve                     the only path that submits
   is an error, citing nothing is flagged. The LLM only ever sees training-period numbers.
 * **Memory A (priors)**: claims from documents, each with its source, a verbatim quote
   and a Beta(a, b) confidence that the factory's own results update.
+  The 5 claims closest in content to the field's description are shown: compared by a small
+  embedding model on this computer (`pip install -e '.[meaning]'`, never downloaded by the
+  program), or by shared words while that is not installed.
 * **Memory B (experience)**: one record per hypothesis. Records are retrieved by
-  program-defined tags (dataset category, region, field type, hypothesis type), never by
-  embeddings, and every decision logs which ids it was shown.
+  program-defined tags (dataset category, region, field type, hypothesis type), and every
+  decision logs which ids it was shown.
+* **What counts as success**: an expression held up in the held-out years. An idea that only
+  did well in training is "promising" and moves no confidence; it becomes a failure when
+  everything sent to the held-out years fell short there.
 * **Expressions are trees**: canonical text, structure shape, operator and node counts,
   and the exact change between a child and its parent.
 
 ### Daily operation (borrowed from a working public pipeline)
 
 * **Daily slots.** Each day has 4 places: a *pool* alpha (few operators, few fields), a
-  *single-dataset* alpha that must exceed the pool limits (or the platform routes it to
-  the pool), and spare places for either kind. Every alpha uses one dataset: mixing
-  datasets gives up the single-dataset route and is paid at the lowest multiplier of the
-  datasets mixed, so the multi-dataset slot was removed in `factory.yaml` (2026-11-27).
-  The pool slot is filled first each day. A pool alpha is judged by the pool's own tests
-  (pool correlation, a current pool theme, a written Idea / Rationale description), not
-  by the regular production correlation, which it is allowed to fail. Its dataset comes
-  from a region with a current pool theme, read from the platform checks of the last 7 days;
-  when no dataset is left there, the pool slot waits instead of opening another region.
-  A pool alpha that fails a test the pool route needs (sub-universe, robust universe,
-  weight) is rejected at once; an unfinished check is asked again, daily after 3 days,
-  for up to 30 days.
-  After that, each new hypothesis works for the emptiest slot; the slot sets its expression limits.
+  *single-dataset* alpha, which may be larger, and spare places for either kind. Every alpha
+  uses one dataset: mixing datasets gives up the single-dataset route and is paid at the
+  lowest multiplier of the datasets mixed. Each new hypothesis works for the emptiest slot.
   When the day's 4 are stored, nothing new opens.
-* **Fix table.** A failing round is not diagnosed freely: its numbers map to one fix
-  (turnover above the claim's band → raise decay, applied by the program with no LLM
-  call; turnover too low → shorter windows; Sharpe below the line → windows, then
-  operator form, then another field). The LLM must make exactly that change.
+* **Two routes.** What an expression is judged by depends on its numbers and size, not on its
+  slot. Regular: the official submission numbers, and Sharpe 1.0 in the held-out years. Pool:
+  Sharpe 1.0 in training for an expression inside the pool limits, 0.5 in the held-out years,
+  then the pool's own tests (pool correlation, a current theme, a written description). An
+  expression that clears only the pool line goes on while its idea is still being improved
+  toward the regular line. If only the theme is missing, it is asked again weekly.
+  Unfinished checks are asked again, daily after 3 days, for up to 30 days.
+* **Unusual results are kept.** A train Sharpe above 3 is judged by the held-out years like
+  any other and marked "very high Sharpe" for the owner; a reversed idea is marked as well.
+* **Fix table.** While an idea holds, its numbers map to one fix (turnover above the claim's
+  band → raise decay, applied by the program with no LLM call; turnover too low → shorter
+  windows; Sharpe below the line → windows, then operator form, then another field of the
+  family). A fix the expression cannot take is skipped. The LLM must make exactly that
+  change; one more layer around the whole expression counts as one operator change.
 * **Local checks before the platform's.** Daily-PnL self-correlation against every
-  submitted alpha (line 0.60, under the platform's 0.7), a crowded-field list that new
+  submitted alpha (line 0.60, under the platform's 0.7; an alpha with 10% more Sharpe than
+  the one it resembles may go on, as in the official rule), a crowded-field list that new
   hypotheses never draw from, and the platform's 64-operator cap per expression.
 * **Retry after a platform failure.** An alpha that passes the train and test gates but
   fails a platform check (correlation, weight concentration, sub-universe, ladder) is not
@@ -120,6 +131,7 @@ each hypothesis its own island).
 
 | Date | Change | Reason |
 |---|---|---|
+| 2026-12-30 | The program judges ideas from the training years; two routes; success is decided by the held-out years; stable reversed ideas are flipped; the extra larger-company run and the Sharpe-above-3 rejection are gone; literature by content; labels are never signals; submission is checked first | An audit of every step: the diagnosis call only repeated the 1.0 line it was given, "success" was recorded before the held-out years, the fix table asked for changes the validator refuses, and good alphas were dropped by rules the platform does not have |
 | 2026-12-15 | Seed-and-screen pipeline (harness): the LLM writes simple seeds, code screens, prunes by correlation and expands through order-1/2/3 templates; the one-idea-at-a-time loop stops opening new work | The loop produced 1 submitted alpha in a month; quota-filling accounts keep the LLM out of the middle of the pipeline |
 | 2026-12-14 | Train gate adds a robustness run: an expression that clears the train numbers is run once more on its region's larger-company universe (test period still held out) and must keep 90% of its train Sharpe; a shortfall sends the next round to the robustness fix | Of 98 alphas that passed the test-period gate, 96 failed the platform's robustness checks, which the factory never looked at before the end. Those checks are computed on the whole period, test years included, so they cannot gate selection without leaking the test period |
 | 2026-12-12 | Pool alphas failing a pool-route test are rejected at once; unfinished checks re-asked daily up to 30 days; pool slot and its retries stay in the current pool-theme regions | 53 alphas were dropped after 3 days waiting for a pool correlation the platform never computes once another test fails; 17 pool alphas failed the theme test outside the theme region |
@@ -242,7 +254,8 @@ alpha-factory login --then-run        # face check if asked, then a run of up to
 alpha-factory daily                   # what the schedule runs (slots, restarts, alerts)
 alpha-factory schedule --hour 1 --write   # write the macOS launchd job for `daily`
 alpha-factory review list             # alphas that passed every gate
-alpha-factory review approve <id>     # submit one (cannot be undone)
+alpha-factory review approve <id>     # submit one (cannot be undone; skipped if already submitted)
+alpha-factory memory relabel          # re-judge past ideas by the current rules (--apply writes it)
 alpha-factory weekly --write          # refresh sections 1, 3, 4 and 5 of this README
 alpha-factory eval --write            # replay 200 past LLM decisions per step on each model
 ```

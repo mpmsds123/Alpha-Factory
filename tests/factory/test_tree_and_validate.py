@@ -56,13 +56,31 @@ def test_counts_and_windows() -> None:
         ("w_avg(w_chg(f1, 5), 5)", "w_avg(w_chg(f1, 21), 21)", "window"),
         ("w_avg(f1, 5)", "w_avg(f2, 5)", "field"),
         ("w_avg(f1, 5)", "w_chg(f1, 5)", "operator"),
-        ("w_avg(f1, 5)", "order(w_avg(f1, 5))", "rewrite"),
+        ("w_avg(f1, 5)", "order(w_avg(f1, 5))", "operator"),  # one more layer, one change
+        ("w_avg(f1, 5)", "gnorm(w_avg(f1, 5), zone)", "operator"),
+        ("w_avg(f1, 5)", "w_avg(w_avg(f1, 5), 21)", "operator"),
+        ("times(-1, w_avg(f1, 5))", "times(-1, order(w_avg(f1, 5)))", "operator"),
+        ("w_avg(f1, 5)", "plus(w_avg(f1, 5), f2)", "rewrite"),  # brings in new data
+        ("w_avg(f1, 5)", "order(gnorm(w_avg(f1, 5), zone))", "rewrite"),  # two layers
         ("w_avg(f1, 5)", "w_chg(f2, 5)", "rewrite"),
         ("w_avg(f1, 5)", "w_avg(f2, 21)", "rewrite"),
     ],
 )
 def test_change_type(parent: str, child: str, kind: str) -> None:
-    assert tree.change_type(tree.parse(parent), tree.parse(child), {"f1", "f2"}) == kind
+    assert tree.change_type(tree.parse(parent), tree.parse(child), {"f1", "f2"}, {"zone"}) == kind
+
+
+def test_negate_puts_on_or_takes_off_one_sign() -> None:
+    assert tree.negate("order(f1)", VOCAB) == "times(-1, order(f1))"
+    assert tree.negate("times(-1, order(f1))", VOCAB) == "order(f1)"
+    assert tree.negate("-order(f1)", VOCAB) == "order(f1)"
+
+
+def test_bare_vector_fields_get_a_reducer() -> None:
+    fix = lambda e: tree.reduce_vectors(e, {"v"}, "red_", "red_avg")  # noqa: E731
+    assert fix("order(v)") == "order(red_avg(v))"
+    assert fix("order(red_sum(v))") == "order(red_sum(v))"
+    assert fix("order(f1)") == "order(f1)"
 
 
 @pytest.mark.parametrize(

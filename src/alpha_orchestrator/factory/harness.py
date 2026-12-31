@@ -191,7 +191,11 @@ class Harness:
     def _pick(self) -> int | None:
         """A dataset with usable fields (fields are loaded on first use), as in the loop."""
         f = self.f
-        skip: set[tuple[str, str]] = set()
+        with f.ledger.session() as s:  # one batch per dataset, or the same one is drawn forever
+            skip = {
+                (h.region, h.dataset_id)
+                for h in s.scalars(select(HypothesisORM).where(HypothesisORM.source == SOURCE))
+            }
         for _ in range(DATASET_DRAWS):
             with f.ledger.session() as s:
                 d = sampler.choose_dataset(s, f.config, f.rng, skip)

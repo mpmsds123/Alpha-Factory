@@ -14,7 +14,7 @@ Grammar (lowest precedence first):
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
 from dataclasses import dataclass, field
 
 from alpha_orchestrator.factory.util import tokenize_expression
@@ -244,12 +244,30 @@ def _diffs(
     return [(path, a, b)]
 
 
-def change_type(parent: Node, child: Node, fields: set[str]) -> str:
+def _wraps(inner: Node, outer: Node, groups: Set[str]) -> bool:
+    """Is `outer` one call around an unchanged `inner`, its other inputs being only numbers,
+    options or grouping identifiers (no new data)?"""
+    if outer.kind != "call" or inner not in outer.children:
+        return False
+    rest = list(outer.children)
+    rest.remove(inner)
+    return all(
+        c.kind in ("num", "str")
+        or (c.kind == "kwarg" and c.children[0].kind in ("num", "str", "name"))
+        or (c.kind == "name" and c.value.lower() in groups)
+        for c in rest
+    )
+
+
+def change_type(parent: Node, child: Node, fields: set[str], groups: Set[str] = frozenset()) -> str:
     """What kind of change turns parent into child: same, window, constant, field,
-    operator or rewrite (anything bigger than one of those)."""
+    operator or rewrite (anything bigger than one of those). One more layer around an
+    unchanged expression, such as a comparison within an industry, is one operator change."""
     found = _diffs(parent, child)
     if not found:
         return "same"
+    if _wraps(parent, child, groups) or (len(found) == 1 and _wraps(*found[0][1:], groups)):
+        return "operator"
     kinds = set()
     for _, a, b in found:
         if a.kind == b.kind == "num":
@@ -270,6 +288,33 @@ def change_type(parent: Node, child: Node, fields: set[str]) -> str:
     if len(found) == 1:
         return kinds.pop()
     return "rewrite"
+
+
+# ---------- rewriting ----------
+def negate(expression: str, vocab: Vocabulary) -> str:
+    """The expression with its sign turned: an outer negation is taken off, else one is
+    put on."""
+    node = parse(expression)
+    if node.kind == "unary":
+        return text(node.children[0])
+    for c in node.children:
+        if c.kind != "kwarg" and parse(vocab.negate_template.format(x=text(c))) == node:
+            return text(c)
+    return vocab.negate_template.format(x=expression.strip())
+
+
+def reduce_vectors(expression: str, vectors: Set[str], prefix: str, reducer: str) -> str:
+    """Wrap every VECTOR field that no operator starting with `prefix` reduces yet."""
+
+    def visit(n: Node, reduced: bool) -> Node:
+        if n.kind == "name" and n.value in vectors and not reduced:
+            return Node("call", reducer, (n,))
+        inner = reduced or (n.kind == "call" and n.value.startswith(prefix))
+        return Node(n.kind, n.value, tuple(visit(c, inner) for c in n.children))
+
+    before = parse(expression)
+    after = visit(before, False)
+    return expression if after == before else text(after)
 
 
 # ---------- sign of a field in the expression ----------

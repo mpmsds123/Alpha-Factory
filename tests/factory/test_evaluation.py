@@ -41,7 +41,7 @@ def _payload(direction: str = "higher value -> long", **limits: Any) -> dict[str
         ("nosuch(fa)", _payload(), "unknown operator nosuch"),
         ("order(fz)", _payload(), "field fz is not allowed"),
         ("order(fa", _payload(), "does not parse"),
-        ("order(fa)", _payload(must_exceed="more"), "inside the pool limits"),
+        ("order(fa)", _payload(must_exceed="more"), None),  # an old request: rule dropped
     ],
 )
 def test_static_issues(expression: str, payload: dict[str, Any], issue: str | None) -> None:

@@ -35,6 +35,7 @@ class FakeAPI:
         self.ops = operators or {}
         self.reject_next = False
         self._child: dict[str, str | None] = {}
+        self.years: dict[str, list[float]] = {}  # training-year Sharpes, when not all alike
 
     # metadata
     def simulation_options(self) -> dict[str, Any]:
@@ -95,6 +96,13 @@ class FakeAPI:
 
     def alpha(self, alpha_id: str) -> dict[str, Any]:
         return self.alphas.get(alpha_id, {})
+
+    def yearly_stats(self, alpha_id: str) -> list[dict[str, Any]]:
+        total = (self.alphas.get(alpha_id, {}).get("train") or {}).get("sharpe", 1.0)
+        train = self.years.get(alpha_id, [total] * 8)
+        rows = [{"year": str(2014 + i), "stage": "TRAIN", "sharpe": v} for i, v in enumerate(train)]
+        # the held-out years are in the same table; nothing may count them
+        return [*rows, *({"year": y, "stage": "TEST", "sharpe": -9.0} for y in ("2022", "2023"))]
 
     def check(self, alpha_id: str) -> list[dict[str, Any]]:
         return self.checks.get(
