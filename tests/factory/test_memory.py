@@ -181,3 +181,15 @@ def test_import_v7_maps_verdicts(tmp_path: Path) -> None:
     docs = memory.read_documents(str(db), ["official"])
     assert [d["title"] for d in docs] == ["A"]
     assert memory.read_documents(str(db), []) == []
+
+
+def test_the_literature_is_searched_with_the_dataset_too() -> None:
+    h = HypothesisORM(
+        category="insiders",
+        dataset_name="Transactions",
+        field_id="avg_buy",
+        field_description="Mean shares bought",
+    )
+    assert memory.field_text(h) == "insiders data, Transactions. avg buy. Mean shares bought"
+    h.category = h.dataset_name = h.field_description = ""
+    assert memory.field_text(h) == "avg buy"

@@ -16,6 +16,8 @@ from pathlib import Path
 from alpha_orchestrator.factory.util import sha256_text
 
 Embed = Callable[[Sequence[str]], list[list[float]]]
+# The package's own default is a temporary folder, which macOS empties.
+MODEL_DIR = "~/.alpha_factory/models"
 _WORD = re.compile(r"[a-z]{3,}")
 _FILLER = """the and for with that this from are was were has have had its their they than then
 which when will can may not but into over under between each per all any more most other such
@@ -58,7 +60,8 @@ def local_model(name: str) -> Embed | None:
     try:
         from fastembed import TextEmbedding
 
-        model = TextEmbedding(model_name=name, local_files_only=True)
+        folder = str(Path(MODEL_DIR).expanduser())
+        model = TextEmbedding(model_name=name, cache_dir=folder, local_files_only=True)
     except Exception:  # the package or its model file is missing
         return None
     return lambda texts: [[float(x) for x in v] for v in model.embed(list(texts))]

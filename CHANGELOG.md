@@ -17,6 +17,10 @@ only), **Changed** (code or design), **Open** (unresolved).
 - Changed, choosing: label fields (currency, group codes) are for grouping only; every untried
   family has the same chance; literature is matched by content; full operator notes, with the
   names that do not exist here listed.
+- Changed, literature: the small on-device model is installed and kept in a permanent folder
+  (its default is a temporary one). The search text now includes the dataset's name and
+  category: on 10 data categories the share of on-topic claims in the top 5 (counted by
+  keywords) went from 34% (words, field only) to 61%.
 - Changed, judging: the program judges the idea (train Sharpe 1.0 and 6 of 8 years); a stable
   reversed idea is flipped once and gets its reason after the held-out years; no diagnosis
   call and no "revise"; a wrong sign or a bare vector field is repaired, not rejected; a lost

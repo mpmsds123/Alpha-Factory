@@ -103,8 +103,11 @@ def prior_view(p: PriorORM) -> dict[str, Any]:
 
 
 def field_text(h: HypothesisORM) -> str:
-    """What the literature is matched against: the field, in words."""
-    return f"{h.field_id.replace('_', ' ')}. {h.field_description}".strip()
+    """What the literature is matched against: the field and the data it belongs to, in words.
+    A field's own description is often too short to say what kind of data it is."""
+    data = ", ".join(x for x in (h.category and f"{h.category} data", h.dataset_name) if x)
+    parts = (data, h.field_id.replace("_", " "), h.field_description)
+    return ". ".join(x.strip() for x in parts if x and x.strip())
 
 
 def retrieve_priors(s: Session, text: str, cfg: Memory, matcher: Matcher) -> list[PriorORM]:
