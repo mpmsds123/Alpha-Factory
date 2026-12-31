@@ -174,7 +174,7 @@ def choose_dataset(
     ):
         return current
     arms = arm_counts(s, config)
-    best: tuple[float, CatalogORM] | None = None
+    draws: list[tuple[float, CatalogORM]] = []
     for d in s.scalars(select(CatalogORM).where(CatalogORM.kind == "dataset")):
         if d.delay != config.policy.delay or _key(d) in skip:
             continue
@@ -182,13 +182,13 @@ def choose_dataset(
             continue
         if regions and d.region not in regions:
             continue
-        if dataset_status(s, config, d.region, d.dataset_id):
-            continue
         hit, miss = arms.get((d.category, d.region), (0, 0))
-        draw = rng.betavariate(1 + hit, 1 + miss)
-        if best is None or draw > best[0]:
-            best = (draw, d)
-    return best[1] if best else None
+        draws.append((rng.betavariate(1 + hit, 1 + miss), d))
+    # the status takes two queries per dataset: ask it only from the best draw down
+    for _, d in sorted(draws, key=lambda x: -x[0]):
+        if not dataset_status(s, config, d.region, d.dataset_id):
+            return d
+    return None
 
 
 def current_theme_regions(s: Session, now: datetime | None = None) -> set[str]:

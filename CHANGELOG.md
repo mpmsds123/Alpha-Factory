@@ -26,7 +26,9 @@ only), **Changed** (code or design), **Open** (unresolved).
   alpha beaten by 10% Sharpe does not block; a platform PASS without a value counts.
 - Changed, records: success means the held-out years held up; `memory relabel` applies that to
   old ideas; an alpha already submitted is recorded, not sent again.
-- Open. Not live. Confidence rebuilt from totals only, since old yearly results were not kept.
+- Changed, speed: drawing a new dataset checks only the drawn ones (4 seconds per draw before).
+- Ran. Live since the evening of 2026-12-30: the harness is off, 325 past ideas got a new verdict.
+- Open. Confidence rebuilt from totals only, since old yearly results were not kept.
 
 ## 2026-12-25 (face check)
 
