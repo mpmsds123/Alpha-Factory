@@ -7,6 +7,25 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2027-01-01 (weekly)
+
+- Ran. 2026-12-26 to 2027-01-01: 350 hypotheses, 1,489 expressions proposed (1,294 passed local
+  checks), 871 simulations, LLM cost $2.14.
+- Found. Round-1 gate cleared by 86 hypotheses; train gate 230, test-period gate 174, platform
+  checks 2; 2 stored for review. The gates changed on 12-30, so these counts do not compare
+  directly with earlier weeks.
+- Changed. Audit decisions applied: the program judges ideas, regular and pool routes, success
+  from the held-out years (09a9f20); dataset status checked only when drawn (5770f2c);
+  literature matched by meaning (4e7a591); a fresh face-check page per run (#26).
+- Open. 12-31: from 18:52 every batch failed on the platform side, 430 simulations in all. They
+  used up the daily cap, and 145 ideas were closed as failed without one measured result. These
+  failures are not treated as lost results, so none was run again.
+- Open. Face checks: 12-26, 12-27 and 12-29 waited for one until the day ended and simulated
+  nothing. The issue table counts 0 such runs, because they never reached a run record.
+- Open. 12-28, 12-30 and 01-01 ended with "nothing left to do" after 31, 139 and 131
+  simulations, far below the 1,000 daily cap.
+- Open. Most alphas that passed the test period failed the platform's smaller-universe check.
+
 ## 2026-12-30 (audit)
 
 - Ran. An audit of the 10 steps and 5 gates against the code, the official rules and the run
