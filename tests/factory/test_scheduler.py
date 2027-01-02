@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from alpha_orchestrator.brain.api import ChildResult
 from alpha_orchestrator.brain.client import AmbiguousRequest, RateLimited
 from alpha_orchestrator.factory.config import FactoryConfig
 from alpha_orchestrator.factory.ledger import Ledger, fingerprint
@@ -14,9 +15,12 @@ from alpha_orchestrator.factory.models import (
     SimulationORM,
 )
 from alpha_orchestrator.factory.scheduler import (
+    OUTAGE,
+    OUTAGE_BATCHES,
     STUCK_BATCH_AGE,
     Simulator,
     metrics_from_alpha,
+    never_measured,
     rejected_children,
     same_request,
 )
@@ -217,3 +221,68 @@ def test_platform_renamed_fields_still_match_and_run_continues() -> None:
     assert (stats.completed, stats.failed, stats.stopped_because) == (2, 0, "queue empty")
     with ledger.session() as s:
         assert all(s.get(SimulationORM, i).status == SimStatus.DONE for i in ids)  # type: ignore[union-attr]
+
+
+def _statuses(ledger: Ledger, ids: list[int]) -> list[str]:
+    with ledger.session() as s:
+        return [s.get(SimulationORM, i).status for i in ids]  # type: ignore[union-attr]
+
+
+def test_which_errors_say_nothing_about_the_expression() -> None:
+    for text in ("CANCELLED | FAIL", "CANCELLED", "FAIL", "result lost: progress kept failing"):
+        assert never_measured(text)
+    for real in ("CANCELLED | invalid input at index 1", "took too much resource", "", None):
+        assert not never_measured(real)
+
+
+def test_only_the_bad_expression_keeps_the_error_of_a_cancelled_batch() -> None:
+    sim, ledger, api = _sim()
+    ids = _queue(ledger, ["op(a)", "op(b)", "op(c)"])
+
+    def child(child_id: str) -> ChildResult:
+        bad = child_id.endswith("c1")
+        return ChildResult(
+            child_id, "ERROR" if bad else "CANCELLED", None, "invalid input" if bad else None
+        )
+
+    api.child = child  # type: ignore[method-assign]
+    sim.run(100)
+    with ledger.session() as s:
+        errors = [s.get(SimulationORM, i).error for i in ids]  # type: ignore[union-attr]
+    assert errors == ["CANCELLED", "invalid input", "CANCELLED"]
+    assert sim.dead_batches == 0  # the platform gave a reason: it is working
+
+
+def test_outage_stops_the_queue_and_keeps_the_simulations() -> None:
+    sim, ledger, api = _sim()
+    sim.slots = 1
+    ids = _queue(ledger, [f"op(f{i})" for i in range(100)])
+    api.down_for = 1000
+    stats = sim.run(1000)
+    assert (stats.batches, stats.stopped_because) == (OUTAGE_BATCHES, OUTAGE)
+    # the first batch waits for its re-run; those of the later ones are back in line
+    assert _statuses(ledger, ids).count(SimStatus.FAILED) == 10
+    assert _statuses(ledger, ids).count(SimStatus.QUEUED) == 90
+    # a restarted program remembers: one simulation per try, a different one each time
+    again = Simulator(api, ledger, sim.config, sleep=lambda _: None)  # type: ignore[arg-type]
+    assert again.dead_batches == OUTAGE_BATCHES
+    assert again.run(1000).batches == 1
+    assert again.run(1000).batches == 1
+    tests = [b[0]["regular"] for b in list(api.batches.values())[-2:]]
+    assert [len(b) for b in api.batches.values()] == [10, 10, 10, 1, 1]
+    assert tests[0] != tests[1]
+    assert _statuses(ledger, ids).count(SimStatus.QUEUED) == 90
+    # the platform is back: the test passes and the rest follows at full size
+    api.down_for = 0
+    stats = again.run(1000)
+    assert (stats.completed, stats.stopped_because) == (90, "queue empty")
+    assert again.dead_batches == 0
+
+
+def test_a_good_batch_ends_the_count_of_dead_ones() -> None:
+    sim, ledger, api = _sim()
+    sim.slots = 1
+    _queue(ledger, [f"op(f{i})" for i in range(40)])
+    api.down_for = OUTAGE_BATCHES - 1
+    stats = sim.run(1000)
+    assert (stats.completed, stats.failed, stats.stopped_because) == (30, 20, "queue empty")

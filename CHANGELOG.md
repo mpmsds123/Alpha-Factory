@@ -7,6 +7,28 @@ Operational detail that used to live in `docs/` is summarized in the entries bel
 Entry format for new days: **Ran** (what was run, in counts), **Found** (aggregate results
 only), **Changed** (code or design), **Open** (unresolved).
 
+## 2027-01-01 (platform outage)
+
+- Found. The failures of 12-31 came from the platform, not from a bad expression. Until 18:51
+  every batch succeeded; from 18:52 to 19:36 all 49 failed, in two regions, each within 45
+  seconds instead of the usual 1 to 7 minutes. In each of the 47 batches with several simulations the
+  first one failed without a message and the rest were cancelled; the 2 batches of a single
+  simulation failed too. The next day batches succeeded again.
+- Found. 144 of the 145 ideas closed as "every simulation failed" were closed by this outage.
+  The last one failed on 01-01, in a batch where all 3 simulations failed without a message.
+- Changed. A failure without a stated reason, and a simulation cancelled with its batch, count
+  as never measured and run once more. In a batch stopped by one bad expression, only that
+  expression keeps the error; before, all of them got it.
+- Changed. 3 batches in a row without a result or a reason pause the run; one simulation, a
+  different one each time, is tried every 30 minutes, and work resumes when one comes back.
+  From the second such batch on, simulations go back in line and keep their re-run. A restarted
+  run remembers the count. Simulations sent still count toward the daily cap.
+- Changed. New command `memory reopen --since DAY`: counts the ideas closed without a measured
+  result; with `--apply` it backs up the database and marks them, and the daily run takes them
+  up before new ideas, a few at a time and without an LLM call to restart them.
+- Open. The 145 ideas are not marked yet. 61 older ideas (11-13 to 12-13) were never measured
+  either; they are left alone.
+
 ## 2027-01-01 (weekly)
 
 - Ran. 2026-12-26 to 2027-01-01: 350 hypotheses, 1,489 expressions proposed (1,294 passed local

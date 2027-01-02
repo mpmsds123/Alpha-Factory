@@ -25,7 +25,7 @@ from alpha_orchestrator.brain.session import (
     BrainSession,
     NeedBiometric,
 )
-from alpha_orchestrator.factory import gates, loop, memory, prompts, relabel, report
+from alpha_orchestrator.factory import gates, loop, memory, prompts, relabel, reopen, report
 from alpha_orchestrator.factory.config import DEFAULT_CONFIG, FactoryConfig, llm_key_available
 from alpha_orchestrator.factory.ledger import Ledger, WorkerAlreadyRunning
 from alpha_orchestrator.factory.llm import LLMClient
@@ -590,6 +590,42 @@ def memory_relabel(
     for change, n in sorted(moved.items()):
         typer.echo(f"{n:5d}  {change}")
     typer.echo("Written." if apply else "Nothing written; add --apply to write it.")
+
+
+@memory_app.command("reopen")
+def memory_reopen(
+    since: Annotated[str, typer.Option(help="ideas closed from this day on, YYYY-MM-DD")],
+    config: ConfigOpt = DEFAULT_CONFIG,
+    apply: Annotated[bool, typer.Option(help="back up, then mark them")] = False,
+) -> None:
+    """Put past ideas that the platform never measured back in line for the daily run."""
+    from zoneinfo import ZoneInfo
+
+    cfg, ledger = _ctx(config)
+    try:
+        day = datetime.strptime(since, "%Y-%m-%d")
+    except ValueError:
+        raise typer.BadParameter("--since must be a day, YYYY-MM-DD") from None
+    start = day.replace(tzinfo=ZoneInfo(cfg.budget.quota_timezone)).astimezone(UTC)
+    try:
+        with ledger.writer_lock():
+            with ledger.session() as s:
+                found = reopen.candidates(s, start)
+                sims = sum(h.sims_used for h in found)
+            typer.echo(f"{len(found)} ideas closed without a measured result; {sims} simulations")
+            if not apply:
+                typer.echo("Nothing written; add --apply to back up the database and mark them.")
+                return
+            if not found:
+                return
+            typer.echo(f"Backup: {reopen.backup(Path(cfg.db_path).expanduser())}")
+            with ledger.session() as s:
+                n = reopen.mark(s, start)
+    except WorkerAlreadyRunning as exc:
+        typer.echo(f"Safe stop: {exc}")
+        raise typer.Exit(4) from None
+    ledger.log("ideas_marked_for_reopening", count=n)
+    typer.echo(f"{n} ideas marked; the daily run takes them up before new ones.")
 
 
 # ---------- review ----------

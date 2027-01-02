@@ -1,12 +1,13 @@
 import json
 import random
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 
-from alpha_orchestrator.factory import loop
+from alpha_orchestrator.factory import loop, reopen
 from alpha_orchestrator.factory.config import FactoryConfig
 from alpha_orchestrator.factory.ledger import Ledger
 from alpha_orchestrator.factory.llm import LLMClient
@@ -20,6 +21,7 @@ from alpha_orchestrator.factory.models import (
     SimulationORM,
     Verdict,
 )
+from alpha_orchestrator.factory.util import utc_now
 from alpha_orchestrator.factory.validate import signature
 from tests.factory.fakes import OPERATORS, VOCAB
 from tests.factory.platform import FakeAPI
@@ -476,3 +478,62 @@ def test_cost_guard_blocks_new_hypotheses() -> None:
     factory.may_open = lambda: "too expensive"
     assert factory.advance() == {"stepped": 0, "opened": 0, "guard": 1}
     assert ledger.events("open_blocked")[0]["reason"] == "too expensive"
+
+
+def test_cancelled_simulations_are_run_once_more_then_closed() -> None:
+    factory, ledger, _, _ = _factory(_simple(), lambda e, st: LOW)
+    hid = factory.open_new()
+    assert hid is not None
+    for expected in (1, 0):
+        with ledger.session() as s:
+            sim = s.scalar(select(SimulationORM))
+            assert sim is not None
+            sim.status, sim.error = "FAILED", "CANCELLED"
+        factory.step(hid)
+        assert factory._pending(hid) == expected
+
+
+def test_run_waits_out_an_outage_and_closes_no_idea_unmeasured() -> None:
+    factory, ledger, api, _ = _factory(_simple(), lambda e, st: LOW)
+    api.down_for = 6
+    pauses: list[float] = []
+    report = loop.run(
+        factory.config,
+        api,
+        ledger,
+        factory.llm,
+        VOCAB,
+        minutes=600,
+        rng=random.Random(0),
+        meta=factory.meta,
+        sleep=pauses.append,
+    )
+    assert pauses.count(loop.OUTAGE_PAUSE_S) >= 1
+    assert report.stopped_because == "nothing left to do"
+    with ledger.session() as s:
+        ideas = list(s.scalars(select(HypothesisORM)))
+        assert ideas and all(h.verdict == Verdict.IDEA_FAILED for h in ideas)
+        assert all(x.status == "DONE" for x in s.scalars(select(SimulationORM)))
+
+
+def test_marked_ideas_are_reopened_before_new_ones_without_the_llm() -> None:
+    factory, ledger, _, seen = _factory(_simple(), lambda e, st: LOW)
+    hid = factory.open_new()
+    assert hid is not None
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        sim = s.scalar(select(SimulationORM))
+        assert h is not None and sim is not None
+        h.status, h.verdict = HStatus.CLOSED, Verdict.IMPLEMENTATION_FAILED
+        h.reason = "every simulation failed"
+        sim.status, sim.error = "FAILED", "CANCELLED | FAIL"
+        h.closed_at = utc_now()
+        s.flush()
+        assert reopen.mark(s, utc_now() - timedelta(days=1)) == 1
+        assert reopen.mark(s, utc_now() - timedelta(days=1)) == 0  # in line already
+    asked = len(seen)
+    assert factory._reopen_next() and not factory._reopen_next()
+    assert len(seen) == asked and factory._pending(hid) == 1
+    with ledger.session() as s:
+        h = s.get(HypothesisORM, hid)
+        assert h is not None and h.status == HStatus.OPEN and h.verdict == "" and not h.closed_at
