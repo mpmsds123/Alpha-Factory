@@ -120,6 +120,10 @@ you:     review approve                     the only path that submits
   pause (5 minutes, at most 12 runs), and stops with a desktop notification when the
   platform asks for a face check, the one step left to a human. A batch more than 6 hours old
   whose progress still cannot be read is closed as lost instead of pausing the run.
+* **Platform outages.** A simulation that failed without a stated reason, or was cancelled
+  because another one of its batch failed, was never measured: it runs once more. After 3
+  batches in a row like that, the run stops sending batches and tries one simulation every 30
+  minutes until one comes back; from the second such batch on, simulations go back in line.
 
 Prior art this borrows from: R&D-Agent(Q) (hypothesis → experiment → feedback that
 separates the idea from its implementation), AlphaAgent (originality against existing
@@ -131,6 +135,7 @@ each hypothesis its own island).
 
 | Date | Change | Reason |
 |---|---|---|
+| 2027-01-01 | Simulations the platform cancelled or failed without a reason are run once more; 3 dead batches in a row pause the run, with one test simulation every 30 minutes; ideas closed unmeasured can be put back in line | On 2026-12-31 the platform failed 49 batches in a row in 44 minutes: 430 simulations of the daily cap were spent and 144 ideas closed without a result |
 | 2026-12-30 | The program judges ideas from the training years; two routes; success is decided by the held-out years; stable reversed ideas are flipped; the extra larger-company run and the Sharpe-above-3 rejection are gone; literature by content; labels are never signals; submission is checked first | An audit of every step: the diagnosis call only repeated the 1.0 line it was given, "success" was recorded before the held-out years, the fix table asked for changes the validator refuses, and good alphas were dropped by rules the platform does not have |
 | 2026-12-15 | Seed-and-screen pipeline (harness): the LLM writes simple seeds, code screens, prunes by correlation and expands through order-1/2/3 templates; the one-idea-at-a-time loop stops opening new work | The loop produced 1 submitted alpha in a month; quota-filling accounts keep the LLM out of the middle of the pipeline |
 | 2026-12-14 | Train gate adds a robustness run: an expression that clears the train numbers is run once more on its region's larger-company universe (test period still held out) and must keep 90% of its train Sharpe; a shortfall sends the next round to the robustness fix | Of 98 alphas that passed the test-period gate, 96 failed the platform's robustness checks, which the factory never looked at before the end. Those checks are computed on the whole period, test years included, so they cannot gate selection without leaking the test period |
@@ -257,6 +262,7 @@ alpha-factory schedule --hour 1 --write   # write the macOS launchd job for `dai
 alpha-factory review list             # alphas that passed every gate
 alpha-factory review approve <id>     # submit one (cannot be undone; skipped if already submitted)
 alpha-factory memory relabel          # re-judge past ideas by the current rules (--apply writes it)
+alpha-factory memory reopen --since 2026-12-31   # ideas never measured (--apply backs up, marks)
 alpha-factory weekly --write          # refresh sections 1, 3, 4 and 5 of this README
 alpha-factory eval --write            # replay 200 past LLM decisions per step on each model
 ```

@@ -36,6 +36,8 @@ class FakeAPI:
         self.reject_next = False
         self._child: dict[str, str | None] = {}
         self.years: dict[str, list[float]] = {}  # training-year Sharpes, when not all alike
+        self.down_for = 0  # this many next batches fail: first child FAIL, siblings CANCELLED
+        self._down: set[str] = set()
 
     # metadata
     def simulation_options(self) -> dict[str, Any]:
@@ -64,11 +66,19 @@ class FakeAPI:
                 + "]"
             )
         loc = f"/simulations/b{len(self.batches)}"
+        if self.down_for:
+            self.down_for -= 1
+            self._down.add(loc)
         self.batches[loc] = payloads
         return loc
 
     def poll(self, location: str) -> SimulationProgress:
         payloads = self.batches[location]
+        if location in self._down:
+            if len(payloads) == 1:  # a batch of one has no children in the answer
+                return SimulationProgress(done=True, status="FAIL", children=[])
+            down = [f"{location}-down{i}" for i in range(len(payloads))]
+            return SimulationProgress(done=True, status="ERROR", children=down)
         children = []
         for i, p in enumerate(payloads):
             cid = f"{location[-2:]}c{i}"
@@ -91,6 +101,9 @@ class FakeAPI:
         return SimulationProgress(done=True, status="COMPLETE", children=children)
 
     def child(self, child_id: str) -> ChildResult:
+        if "-down" in child_id:
+            status = "FAIL" if child_id.endswith("-down0") else "CANCELLED"
+            return ChildResult(child_id, status, None, None)
         aid = self._child[child_id]
         return ChildResult(child_id, "COMPLETE" if aid else "ERROR", aid, None if aid else "bad")
 

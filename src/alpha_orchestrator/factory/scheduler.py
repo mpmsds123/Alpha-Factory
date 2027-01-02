@@ -37,6 +37,19 @@ NOT_ECHOED = frozenset({"testPeriod"})
 # instead of pausing the run. 2026-12-10: one batch started at 20:43 the night before kept
 # failing; the daily run retried it every 5 minutes for 2 hours and ran no simulations.
 STUCK_BATCH_AGE = timedelta(hours=6)
+# A simulation that failed for one of these reasons says nothing about its expression.
+LOST = ("result lost", "child result unavailable", "no result returned", "Please try again")
+# A bare status with no message: the platform failed it without naming a reason, or cancelled
+# it because another simulation of its batch failed.
+NO_REASON = frozenset({"CANCELLED", "FAIL", "FAILED", "ERROR"})
+# This many batches in a row without one measured result or one stated reason mean that the
+# platform is down. 2026-12-31: 49 such batches in 44 minutes used up 430 simulations.
+OUTAGE_BATCHES = 3
+# From this one on their simulations go back in line, so that no idea uses up its one re-run
+# during an outage.
+REQUEUE_BATCHES = 2
+OUTAGE = "platform failing every batch"
+PROBE_CHOICES = 50  # queued simulations the single test one is drawn from, in turn
 PERIOD_KEYS = ("sharpe", "fitness", "turnover", "returns", "margin", "drawdown")
 
 
@@ -46,6 +59,13 @@ class RunStats:
     completed: int = 0
     failed: int = 0
     stopped_because: str = ""
+
+
+def never_measured(error: str | None) -> bool:
+    """Is this error about the platform, not the expression? Older rows hold the errors of
+    a whole batch joined by " | ": one stated reason among them makes it a real failure."""
+    text = error or ""
+    return any(x in text for x in LOST) or all(p in NO_REASON for p in text.split(" | "))
 
 
 def rejected_children(message: str, size: int) -> set[int]:
@@ -124,6 +144,12 @@ class Simulator:
         self._last_batch_at = -1e9
         learned = [int(e["batches"]) for e in ledger.events("concurrency_limit")]
         self.slots = min(config.budget.slots, learned[-1] if learned else config.budget.slots)
+        # batches in a row that measured nothing; read back so that a restart remembers
+        self.dead_batches = 0
+        for e in reversed(ledger.events("batch_done")):
+            if not e.get("unmeasured"):
+                break
+            self.dead_batches += 1
 
     # ---------- public ----------
     def run(self, sim_budget: int, deadline: float | None = None) -> RunStats:
@@ -162,6 +188,8 @@ class Simulator:
         stats = RunStats()
         started = 0
         refusals = 0
+        # a run that starts during an outage sends one simulation to see whether it is over
+        may_probe = self.dead_batches >= OUTAGE_BATCHES
         while True:
             self.assert_recoverable()
             if deadline is not None and self.clock() >= deadline:
@@ -176,11 +204,19 @@ class Simulator:
             )
             capacity = min(sim_budget - started, self.remaining_daily(), quota_left)
             can_start = capacity > 0 and (deadline is None or self.clock() < deadline)
+            outage = self.dead_batches >= OUTAGE_BATCHES
+            if outage and not may_probe and not inflight:
+                self.ledger.log("platform_outage", batches=self.dead_batches)
+                stats.stopped_because = OUTAGE
+                return stats
+            if outage and inflight:
+                can_start = False
             if can_start and len(inflight) < self.slots:
                 launched = self._launch_one(capacity, deadline)
                 if launched > 0:
                     started += launched
                     stats.batches += 1
+                    may_probe = False
                     refusals = 0
                     continue
                 if launched == REJECTED:
@@ -244,9 +280,15 @@ class Simulator:
             groups = self.ledger.queue_groups(s, excluded)
             if not groups:
                 return 0
-            region, delay = groups[0]
-            size = min(self.config.budget.children_per_slot, budget_left)
-            batch = self.ledger.queued(s, region, delay, size, excluded)
+            if self.dead_batches >= OUTAGE_BATCHES:
+                # one test simulation, a different one each time: it may itself be the problem
+                region, delay = groups[self.dead_batches % len(groups)]
+                batch = self.ledger.queued(s, region, delay, PROBE_CHOICES, excluded)
+                batch = batch and [batch[self.dead_batches % len(batch)]]
+            else:
+                region, delay = groups[0]
+                size = min(self.config.budget.children_per_slot, budget_left)
+                batch = self.ledger.queued(s, region, delay, size, excluded)
             if not batch:
                 return 0
             payloads = [simulation_payload(c.expression, c.settings) for c in batch]
@@ -431,7 +473,8 @@ class Simulator:
                 self._quarantine(batch_id)
                 raise AmbiguousRequest(f"Batch {batch_id}: incomplete child list")
             errors = []
-            for child_id in progress.children:
+            own: dict[int, str] = {}  # children come back in the order they were sent
+            for mid, child_id in zip(member_ids, progress.children, strict=True):
                 child = self.api.child(child_id)
                 self.ledger.log(
                     "batch_child_observed",
@@ -444,7 +487,8 @@ class Simulator:
                 if child.alpha_id:
                     attach(child.alpha_id)
                 else:
-                    errors.append(child.message or child.status)
+                    own[mid] = child.message or child.status
+                    errors.append(own[mid])
             if unmatched and not results:
                 self._quarantine(batch_id)
                 raise AmbiguousRequest(f"Batch {batch_id}: result identity mismatch")
@@ -452,7 +496,7 @@ class Simulator:
             reason = " | ".join(sorted(set(errors)))
             for mid in member_ids:
                 if mid not in results:
-                    results[mid] = {"error": reason or "child result unavailable"}
+                    results[mid] = {"error": own.get(mid) or reason or "child result unavailable"}
         elif progress.alpha_id and len(member_ids) == 1:
             attach(progress.alpha_id)
         elif progress.status in {"ERROR", "CANCELLED", "FAIL", "FAILED"}:
@@ -462,6 +506,11 @@ class Simulator:
             self._quarantine(batch_id)
             raise AmbiguousRequest(f"Batch {batch_id}: terminal response lacks results")
 
+        unmeasured = all(
+            "alpha" not in r and never_measured(str(r.get("error"))) for r in results.values()
+        )
+        self.dead_batches = self.dead_batches + 1 if unmeasured else 0
+        requeue = self.dead_batches >= REQUEUE_BATCHES
         done = failed = 0
         with self.ledger.session() as s:
             for mid in member_ids:
@@ -475,6 +524,9 @@ class Simulator:
                     c.alpha_id = outcome["alpha_id"]
                     c.status = SimStatus.DONE
                     done += 1
+                elif requeue:
+                    c.status, c.batch_id, c.completed_at = SimStatus.QUEUED, None, None
+                    failed += 1
                 else:
                     c.error = str(outcome["error"])[:500]
                     c.status = SimStatus.FAILED
@@ -483,5 +535,7 @@ class Simulator:
             assert row is not None
             row.status = "DONE"
             row.finished_at = utc_now()
-        self.ledger.log("batch_done", batch=batch_id, done=done, failed=failed)
+        self.ledger.log(
+            "batch_done", batch=batch_id, done=done, failed=failed, unmeasured=unmeasured
+        )
         return done, failed

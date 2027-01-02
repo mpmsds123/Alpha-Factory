@@ -33,6 +33,7 @@ from alpha_orchestrator.factory import (
     memory,
     notes,
     prompts,
+    reopen,
     sampler,
     slots,
     tree,
@@ -57,7 +58,7 @@ from alpha_orchestrator.factory.models import (
     SimulationORM,
     Verdict,
 )
-from alpha_orchestrator.factory.scheduler import Simulator
+from alpha_orchestrator.factory.scheduler import OUTAGE, Simulator, never_measured
 from alpha_orchestrator.factory.semantic import Matcher
 from alpha_orchestrator.factory.util import utc_now
 from alpha_orchestrator.factory.validate import check, signature
@@ -67,8 +68,7 @@ TRUNCATION = 0.08  # accepted by the platform on 1,000+ of this account's simula
 MAX_DECAY = 512  # the platform's largest decay
 FIELD_DRAWS = 20  # datasets tried per new hypothesis before giving up for now
 DESCRIPTION_CHARS = 500
-# A simulation that failed for one of these reasons says nothing about its expression.
-LOST = ("result lost", "child result unavailable", "no result returned", "Please try again")
+OUTAGE_PAUSE_S = 1800.0  # between two test simulations while the platform fails every batch
 CALL = re.compile(r"\b([a-z][a-z0-9_]*)\s*\(")
 SCANNER_FILE = "alpha总表.csv"  # the template scanner's master table
 SCANNER_COLUMNS = ("地区", "数据集", "公式")  # region, dataset, formula
@@ -129,7 +129,7 @@ def scanner_shapes(folder: str, region: str, dataset: str, vocab: Vocabulary) ->
 
 def is_lost(sim: SimulationORM) -> bool:
     """Failed without a result, for a reason that has nothing to do with the expression."""
-    return sim.status == SimStatus.FAILED and any(x in (sim.error or "") for x in LOST)
+    return sim.status == SimStatus.FAILED and never_measured(sim.error)
 
 
 def has_window(expression: str, vocab: Vocabulary) -> bool:
@@ -208,10 +208,25 @@ class Factory:
                 moved["guard"] = 1
                 self.ledger.log("open_blocked", reason=reason)
                 break
+            if self._reopen_next():
+                moved["reopened"] = moved.get("reopened", 0) + 1
+                continue
             if self.open_new() is None:
                 break
             moved["opened"] += 1
         return moved
+
+    def _reopen_next(self) -> bool:
+        """Take up one idea that `memory reopen` marked: its simulations run again, with no
+        LLM call. They come before new ideas, and only while there is room."""
+        with self.ledger.session() as s:
+            hid = reopen.next_marked(s)
+            if hid is None or slots.next_slot(s, self.config) is None:
+                return False
+            reopen.reopen(s, hid)
+        self.ledger.log("hypothesis_reopened", hypothesis=hid)
+        self.step(hid)
+        return True
 
     def _open_count(self) -> int:
         with self.ledger.session() as s:
@@ -1362,6 +1377,7 @@ def run(
     harness_opened = 0
     idle = 0
     llm_stopped = ""
+    outage = False
     while time.monotonic() < deadline:
         if simulator.remaining_daily() <= 0:
             report.stopped_because = "daily simulation budget spent"
@@ -1401,6 +1417,12 @@ def run(
         factory.refresh_notes()
         if on_progress is not None:
             on_progress("running")
+        outage = stats.stopped_because == OUTAGE
+        if outage:
+            if on_progress is not None:
+                on_progress(f"{OUTAGE}; next try in {OUTAGE_PAUSE_S / 60:.0f} minutes")
+            sleep(max(0.0, min(OUTAGE_PAUSE_S, deadline - time.monotonic())))
+            continue
         if stats.stopped_because in ("quota", "deadline", "platform kept refusing batches"):
             report.stopped_because = stats.stopped_because
             break
@@ -1412,7 +1434,7 @@ def run(
         else:
             idle = 0
     else:
-        report.stopped_because = "deadline"
+        report.stopped_because = OUTAGE if outage else "deadline"
     try:
         lessons_after_run(ledger, config, report, started)
         write_status(ledger, config, report)

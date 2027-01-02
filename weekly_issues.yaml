@@ -58,6 +58,12 @@ issues:
     found: 2026-11-26
     fixed: 2026-11-27
     fix: "#4, and the scanner now waits for the factory's login"
+  - title: The platform failed every batch for a while, and the run kept sending them
+    found: 2026-12-31
+    kind: platform_outage
+    unit: pauses
+    fixed: 2027-01-01
+    fix: "3 dead batches in a row pause the run; cancelled simulations are run again"
 standing:
   - Re-measure the thresholds marked "ledger" in `config.py` on this design's own data.
   - Build the combined-alpha slot once single alphas pass.
