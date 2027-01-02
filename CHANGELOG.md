@@ -26,8 +26,9 @@ only), **Changed** (code or design), **Open** (unresolved).
 - Changed. New command `memory reopen --since DAY`: counts the ideas closed without a measured
   result; with `--apply` it backs up the database and marks them, and the daily run takes them
   up before new ideas, a few at a time and without an LLM call to restart them.
-- Open. The 145 ideas are not marked yet. 61 older ideas (11-13 to 12-13) were never measured
-  either; they are left alone.
+- Ran. The database was backed up and the 145 ideas (432 simulations) were marked; the next
+  daily run starts on them.
+- Open. 61 older ideas (11-13 to 12-13) were never measured either; they are left alone.
 
 ## 2027-01-01 (weekly)
 
